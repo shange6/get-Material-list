@@ -1,0 +1,14 @@
+[project]
+name = "check-cad"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "ezdxf>=1.4.4",
+    "rich>=15.0.0",
+]
+
+[[tool.uv.index]]
+url = "https://mirrors.aliyun.com/pypi/simple"
+default = true
