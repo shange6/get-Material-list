@@ -71,6 +71,106 @@ def _clean_text(raw_text: str) -> str:
     return clean.strip()
 
 
+def get_dimension_precision_settings(entity, doc) -> tuple[int, int]:
+    """
+    获取标注实体的实际精度设置 (dimdec, dimzin)。
+    优先从 XDATA 中提取单独覆盖的样式，如果没有则查询关联的 DimStyle。
+    """
+    dimdec = None
+    dimzin = None
+    try:
+        if entity.xdata:
+            acad_xdata = entity.get_xdata("ACAD")
+            if acad_xdata:
+                i = 0
+                while i < len(acad_xdata) - 1:
+                    code, val = acad_xdata[i]
+                    if code == 1070:
+                        if val == 271:
+                            next_code, next_val = acad_xdata[i+1]
+                            if next_code == 1070:
+                                dimdec = int(next_val)
+                                i += 1
+                        elif val == 78:
+                            next_code, next_val = acad_xdata[i+1]
+                            if next_code == 1070:
+                                dimzin = int(next_val)
+                                i += 1
+                    i += 1
+    except Exception:
+        pass
+
+    if dimdec is None or dimzin is None:
+        try:
+            style_name = entity.dxf.dimstyle
+            style = doc.dimstyles.get(style_name)
+            if style:
+                if dimdec is None:
+                    dimdec = style.get_dxf_attrib("dimdec", 4)
+                if dimzin is None:
+                    dimzin = style.get_dxf_attrib("dimzin", 0)
+        except Exception:
+            pass
+
+    if dimdec is None:
+        dimdec = 4
+    if dimzin is None:
+        dimzin = 0
+    return dimdec, dimzin
+
+
+def format_dimension_measurement(meas: float, dimdec: int, dimzin: int) -> str:
+    """
+    根据标注的精度样式格式化测量值，模拟 AutoCAD 图面上的四舍五入与消零渲染。
+    """
+    # 消除浮点数极小的转换误差（如 44.49999999999999 -> 44.5）
+    clean_meas = round(meas, 9)
+    
+    if dimdec == 0:
+        val = int(clean_meas + 0.5) if clean_meas >= 0 else int(clean_meas - 0.5)
+    else:
+        shift = 10 ** dimdec
+        val = (int(clean_meas * shift + 0.5) if clean_meas >= 0 else int(clean_meas * shift - 0.5)) / shift
+        
+    fmt_str = f"{val:.{dimdec}f}"
+    
+    if (dimzin & 8) != 0:
+        if '.' in fmt_str:
+            fmt_str = fmt_str.rstrip('0').rstrip('.')
+            
+    return fmt_str
+
+
+def get_correct_dimension_data(entity, doc) -> tuple[float, str]:
+    """
+    获取标注实体的正确标注数据，包含测量值和经过精度样式处理后的清洗文本。
+    让每个获取标注的地方都要调用这个函数，才能获取正确的标注数据。
+    """
+    meas = entity.get_measurement() if hasattr(entity, 'get_measurement') else 0.0
+    raw_text = entity.dxf.text.strip() if hasattr(entity.dxf, 'text') else ""
+    clean_text = _clean_text(raw_text)
+
+    dimtype = entity.dxf.dimtype if hasattr(entity.dxf, 'dimtype') else 0
+
+    # 获取实际的精度与消零样式并进行格式化
+    dimdec, dimzin = get_dimension_precision_settings(entity, doc)
+    meas_str = format_dimension_measurement(meas, dimdec, dimzin)
+
+    # 将尺寸占位符 <> 替换为经过精度样式格式化后的测量值
+    if '<>' in clean_text:
+        clean_text = clean_text.replace('<>', meas_str)
+    elif not clean_text:
+        clean_text = meas_str
+
+    # 如果是直径标注且文本中没有直径符号，自动加回直径符号
+    if (dimtype & 7) == 3:
+        if '∮' not in clean_text:
+            clean_text = '∮' + clean_text
+
+    return meas, clean_text
+
+
+
 def _extract_geometry_info(ent, ext) -> dict | None:
     """
     将 ezdxf 几何实体转化为纯 Python 字典描述，完全隔离对 ezdxf 实体的后续依赖。
@@ -280,22 +380,23 @@ def extract_drawing_data(filepath: str) -> DrawingRawData:
             if not hasattr(ent, 'get_measurement'):
                 continue
             try:
-                meas = ent.get_measurement()
-                raw_text = ent.dxf.text.strip() if hasattr(ent.dxf, 'text') else ""
-                clean_text = _clean_text(raw_text)
-
-                # 将尺寸占位符 <> 替换为真实测量值
-                if '<>' in clean_text:
-                    meas_str = str(int(meas)) if isinstance(meas, float) and meas.is_integer() else f"{meas:.2f}".rstrip('0').rstrip('.')
-                    clean_text = clean_text.replace('<>', meas_str)
-                elif not clean_text:
-                    clean_text = str(int(meas)) if isinstance(meas, float) and meas.is_integer() else f"{meas:.2f}".rstrip('0').rstrip('.')
-
+                meas, clean_text = get_correct_dimension_data(ent, doc)
                 dimtype = ent.dxf.dimtype if hasattr(ent.dxf, 'dimtype') else 0
+
                 dp2 = ent.dxf.defpoint2
                 dp3 = ent.dxf.defpoint3
                 dp2_tup = (dp2.x, dp2.y) if dp2 else (0.0, 0.0)
                 dp3_tup = (dp3.x, dp3.y) if dp3 else (0.0, 0.0)
+                
+                # 如果定义点 dp2 和 dp3 均为 (0.0, 0.0)（例如直径或半径标注），则使用 defpoint 和 text_midpoint/defpoint4 作为坐标兜底
+                if math.hypot(dp2_tup[0], dp2_tup[1]) < 0.1 and math.hypot(dp3_tup[0], dp3_tup[1]) < 0.1:
+                    if ent.dxf.hasattr("defpoint"):
+                        dp2_tup = (ent.dxf.defpoint.x, ent.dxf.defpoint.y)
+                    if ent.dxf.hasattr("text_midpoint"):
+                        dp3_tup = (ent.dxf.text_midpoint.x, ent.dxf.text_midpoint.y)
+                    elif ent.dxf.hasattr("defpoint4"):
+                        dp3_tup = (ent.dxf.defpoint4.x, ent.dxf.defpoint4.y)
+                        
                 angle = float(ent.dxf.angle) % 180 if hasattr(ent.dxf, 'angle') else 0.0
 
                 raw_data.dimension_data.append((meas, clean_text, dimtype, dp2_tup, dp3_tup, angle))

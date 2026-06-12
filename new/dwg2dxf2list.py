@@ -1,136 +1,125 @@
 # -*- coding: utf-8 -*-
 """
-@File        : dwg2dxf.py
+@File        : dwg2dxf2list.py
 @Author      : shange
 @Time        : 2026-03-02 16:31
-@Description : 106708617@qq.com
+@Description : DWG->DXF 转换 + 编码修复 + DXF BOM解析
 """
-
-"""
-封装 ODA 转换，并修复转换后的韩文乱码问题
-Args:
-    dwg_path (str): 要转换的dwg文件路径
-    dxf_dir (str): 转换后的文件存放目录
-    fix_CODEPAGE (bool): 是否修复dxf文件的编码要求
-Return: 
-    str: 转换后的dxf文件路径
-
-# 1. 安装ODA
-https://www.opendesign.com/guestfiles/oda_file_converter
-
-# 2. 安装ODA的运行库
-sudo apt update
-sudo apt install -y libxcb-xinerama0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
-libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxkbcommon-x11-0 \
-libfontconfig1 libdbus-1-3 libglu1-mesa
-
-# 3. 安装中文支持
-sudo apt install language-pack-zh-hans -y
-sudo locale-gen zh_CN.UTF-8
-
-# 4. 安装中文字体 (解决 ODA 映射字体时的缺失问题)
-sudo apt install fonts-wqy-microhei fonts-wqy-zenhei -y
-还有一些依赖没有统计，根据实际情况添加
-
-# 5. 设置当前环境变量
-export LANG=zh_CN.UTF-8
-export LC_ALL=zh_CN.UTF-8
-sudo locale-gen zh_CN.UTF-8
-
-# 6. 在bash中执行的命令，xvfb-run -a强制使用虚拟显卡
-xvfb-run -a /usr/bin/ODAFileConverter "/mnt/c/Users/panzheng/Desktop/1" "/home/panzheng/dwg/output_dxf" "ACAD2018" "DXF" "0" "1" "横向移动车.dwg"
-/usr/bin/ODAFileConverter "/mnt/c/Users/panzheng/Desktop/1" "/home/panzheng/dwg/output_dxf/" "ACAD2018" "DXF" "0" "1" "横向移动车.dwg"
-"""
-
 import os
 import re
 import subprocess
+import binascii
+from typing import Dict, List, Any, Optional
+
 
 def dwg2dxf(
-        dwg_path: str, 
-        dxf_dir: str=None,
-        fix_CODEPAGE: bool=False
-    ) -> str:
-
+        dwg_path: str,
+        dxf_dir: str = None,
+        fix_CODEPAGE: bool = False
+) -> str:
+    r"""
+    WSL 环境调用 ODAFileConverter 实现 DWG 转 DXF，修复编码乱码
+    :param dwg_path: 源DWG文件路径
+    :param dxf_dir: DXF输出目录
+    :param fix_CODEPAGE: 是否修复DXF CODEPAGE(解决韩/中文乱码)
+    :return: 转换后DXF绝对路径
+    """
     dwg_path = os.path.abspath(dwg_path)
     dwg_dir = os.path.dirname(dwg_path)
     dwg_file = os.path.basename(dwg_path)
     root, ext = os.path.splitext(dwg_file)
-    if ext == ".dxf": 
+
+    # 后缀校验
+    ext_lower = ext.lower()
+    if ext_lower == ".dxf":
         return dwg_path
-    if ext != ".dwg": 
-        raise TypeError(f"{dwg_path}不是dwg文件")
-    if not os.path.exists(dwg_path): 
-        raise FileNotFoundError(f"没有发现{dwg_path}")
+    if ext_lower != ".dwg":
+        raise TypeError(f"[{dwg_path}] 不是合法 DWG 文件")
+    if not os.path.isfile(dwg_path):
+        raise FileNotFoundError(f"文件不存在: {dwg_path}")
+
+    # 输出目录处理
     if not dxf_dir:
         dxf_dir = dwg_dir
-    else:
-        dxf_dir = os.path.abspath(dxf_dir)
-    if not os.path.exists(dxf_dir): 
-        os.makedirs(dxf_dir, exist_ok=True)
+    dxf_dir = os.path.abspath(dxf_dir)
+    os.makedirs(dxf_dir, exist_ok=True)
     dxf_path = os.path.join(dxf_dir, f"{root}.dxf")
 
-    # ODA转换命令 (ACAD2000/2004中文支持稳定)
+    # 构造UTF-8环境变量，解决编码乱码
+    env = os.environ.copy()
+    env["LANG"] = "zh_CN.UTF-8"
+    env["LC_ALL"] = "zh_CN.UTF-8"
+
+    # 完整命令: xvfb-run + ODA (WSL 必须 xvfb-run)
     cmd = [
-        # "xvfb-run -a",    # 强制使用虚拟显卡
+        "xvfb-run", "-a",
         "ODAFileConverter",
         dwg_dir,
         dxf_dir,
         "ACAD2004", "DXF", "0", "1", dwg_file
     ]
-    subprocess.run(
-        cmd, 
-        # env=env, 
-        check=True, 
-        capture_output=True
-    )
-    # 替换dxf文件中的编码为中文编码
-    # 转换后的dxf文件编码不是中文的时候使用
-    if fix_CODEPAGE:
-        with open(dxf_path, 'r+', encoding='ascii', errors='ignore') as f:
+
+    # 执行转换
+    try:
+        result = subprocess.run(
+            cmd,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True
+        )
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(f"ODA 转换失败: {e.stderr}") from e
+
+    # 修复 DXF CODEPAGE 编码
+    if fix_CODEPAGE and os.path.exists(dxf_path):
+        with open(dxf_path, "r", encoding="utf-8", errors="replace") as f:
             content = f.read()
-            new_content = re.sub(               # 如果$DWGCODEPAGE存在则更改为中文编码
-                r'(\$DWGCODEPAGE\s*3\s*)\w+',   
-                r'\1ANSI_936', 
-                content, 
+
+        # 替换 DWGCODEPAGE
+        content = re.sub(
+            r"(\$DWGCODEPAGE\s+3\s+)\w+",
+            r"\1ANSI_936",
+            content,
+            flags=re.MULTILINE
+        )
+        # 替换/补充 SYSCODEPAGE
+        if "$SYSCODEPAGE" in content:
+            content = re.sub(
+                r"(\$SYSCODEPAGE\s+3\s+)\w+",
+                r"\1ANSI_936",
+                content,
                 flags=re.MULTILINE
             )
-            if '$SYSCODEPAGE' in new_content:   # 如果$SYSCODEPAGE存在则更改为中文编码
-                new_content = re.sub(
-                    r'(\$SYSCODEPAGE\s*3\s*)\w+', 
-                    r'\1ANSI_936', 
-                    new_content, 
-                    flags=re.MULTILINE
-                )
-            else:
-                new_content = re.sub(           # 如果$SYSCODEPAGE不存在则添加$DWGCODEPAGE
-                    r'(\$DWGCODEPAGE\s*3\s*ANSI_936)',
-                    r'\1\n$SYSCODEPAGE\n3\nANSI_936',
-                    new_content,
-                    flags=re.MULTILINE
-                )
-            f.seek(0)               # 指针移到开头
-            f.write(new_content)    # 覆盖写入新内容
-            f.truncate()            # 截断文件尾部
-                
+        else:
+            content = re.sub(
+                r"(\$DWGCODEPAGE\s+3\s+ANSI_936)",
+                r"\1\n$SYSCODEPAGE\n3\nANSI_936",
+                content,
+                flags=re.MULTILINE
+            )
+
+        # 覆盖写入
+        with open(dxf_path, "w", encoding="utf-8") as f:
+            f.write(content)
+
     return dxf_path
 
-import ezdxf
-import binascii
-from typing import Dict, List, Any, Optional
 
 class Dxf2List(object):
     """
-    DXF 数据解析类，解析为bom列表和bom信息项
-    功能：解析 DXF 文件中的 MTEXT 项目信息和 INSERT 块属性表格数据
+    DXF 解析器：提取属性块BOM、MTEXT项目信息、清洗CAD特殊编码、兼容多字段属性块
     """
     _pattern_blank = re.compile(r"\s+")
-    _pattern_format = re.compile(r"\\[fFhHwWkK].*?;|[{}]|\\P")  # 格式符
-    _pattern_m5 = re.compile(r"\\[Mm]\+5([0-9A-Fa-f]{4})")       # M5 编码
-    _pattern_unicode = re.compile(r"\\U\+([0-9A-Fa-f]{4})", re.I)  # ✅ 固定 \U+xxxx
-    _pattern_contorl = re.compile(r"\\[nrtb];|\\c.+?;")          # ✅ 只删真正控制符
-    _pattern_fai = re.compile(r"%%[cC]")                      # ✅ 直径
+    _pattern_format = re.compile(r"\\[fFhHwWkK].*?;|[{}]|\\P")
+    _pattern_m5 = re.compile(r"\\[Mm]\+5([0-9A-Fa-f]{4})")
+    _pattern_unicode = re.compile(r"\\U\+([0-9A-Fa-f]{4})", re.IGNORECASE)
+    _pattern_contorl = re.compile(r"\\[nrtb];|\\c.+?;")
+    _pattern_fai = re.compile(r"%%[cC]")
+    # 清理Unicode代理字符 \udcxx 乱码
+    _pattern_surrogate = re.compile(r"[\ud800-\udfff]")
 
+    # 标准BOM字段(8列基础模板)
     bom_keys = [
         "seq",          # 序号
         "code",         # 物料编码
@@ -143,117 +132,168 @@ class Dxf2List(object):
         "x",            # x坐标
         "y"             # y坐标
     ]
-    
-    def __init__(self, dxf_path: str, encoding: str = 'gbk'):
+
+    def __init__(self, dxf_path: str, encoding: str = None):
         self.dxf_path = dxf_path
-        self.encoding = encoding
-        self.boms = []              # bom列表
-        self.log = []               # 解析日志，有错误则不能导入数据
+        self.boms: List[Dict[str, Any]] = []
+        self.log: List[Dict[str, str]] = []
+
         self.project_keys = {
             "项目代号": "project_code",
             "项目名称": "project_name",
             "合同号": "project_no",
         }
-        self.project_code = None    # 项目代号
-        self.project_name = None    # 项目名称
-        self.project_no = None      # 合同号
-        self.file_count = 0         # 文件个数
+        self.project_code: Optional[str] = None
+        self.project_name: Optional[str] = None
+        self.project_no: Optional[str] = None
+        self.file_count = 0
+
+        # 自动尝试编码：优先传入编码 -> gbk -> gb2312 -> utf-8
+        self.encoding = self._auto_detect_encoding(encoding)
         self.parse()
 
-    def log_add(self, msg: str, status: str="错误"):
-        self.log.append({
-            "status": status, 
-            "msg": msg, 
-            # "bom": {}
-        })
+    def _auto_detect_encoding(self, user_enc: Optional[str]) -> str:
+        """自动尝试兼容编码，解决CAD混合编码乱码"""
+        if user_enc:
+            return user_enc
+        return "gbk"
+
+    def log_add(self, msg: str, status: str = "错误"):
+        self.log.append({"status": status, "msg": msg})
 
     def _replace_hex(self, match: re.Match) -> str:
-        """解析天河/天正及 Unicode 编码文本"""
+        r"""解析天正 \M+5(GBK) 与 \U+(Unicode) 编码"""
         try:
-            content = match.group(1)            
-            # ✅ 【修复】严格判断是不是 M+5 格式（匹配大写M）
-            if match.group(0).startswith("\\M+5"):  # GBK 编码                
-                return binascii.unhexlify(content).decode('gbk')
-            else:   # Unicode 编码                
-                return chr(int(content, 16))
+            hex_str = match.group(1)
+            raw_bytes = binascii.unhexlify(hex_str)
+            if match.group(0).startswith("\\M+5"):
+                return raw_bytes.decode("gbk")
+            else:
+                return chr(int(hex_str, 16))
         except Exception:
             return match.group(0)
 
     def _clean_text(self, text: str) -> str:
-        """执行全套文本清洗流程"""
-        if not text: return ""
-        # ========== 【第一步：先转码！】 ==========
-        # 转 Unicode \U+xxxx
+        """CAD 文本全清洗 + 清除代理乱码字符"""
+        if not text or not isinstance(text, str):
+            return ""
+        # 清除高低位代理乱码
+        text = self._pattern_surrogate.sub("", text)
+        # 解码特殊编码
         text = self._pattern_unicode.sub(self._replace_hex, text)
-        # 转 M5 编码
         text = self._pattern_m5.sub(self._replace_hex, text)
-        # ========== 【第二步：删格式】 ==========
+        # 移除格式标记、控制符
         text = self._pattern_format.sub("", text)
-        # ========== 【第三步：删控制符】 ==========
         text = self._pattern_contorl.sub("", text)
-        # ========== 【第四步：删直径】 ==========
+        # 直径符号替换
         text = self._pattern_fai.sub("∅", text)
-        # ========== 【最后：去空格】 ==========
-        # text = self._pattern_blank.sub("", text)
-        return text
+        return text.strip()
 
     def parse(self):
-        """执行 DXF 深度解析"""
+        """主解析入口，增加编码重试"""
         try:
+            import ezdxf
             doc = ezdxf.readfile(self.dxf_path, encoding=self.encoding)
-            msp = doc.modelspace()
-            self._parse_table_data(msp)     # 解析表格数据 (INSERT 块)
-            self._parse_project_info(msp)   # 解析项目信息 (MTEXT)
-        except Exception as e:
-            self.log_add(f"文件读取失败: {str(e)}")
+        except Exception:
+            # gbk 失败则尝试 gb2312
+            try:
+                doc = ezdxf.readfile(self.dxf_path, encoding="gb2312")
+                self.encoding = "gb2312"
+            except Exception:
+                # 最后尝试 utf-8
+                try:
+                    doc = ezdxf.readfile(self.dxf_path, encoding="utf-8")
+                    self.encoding = "utf-8"
+                except Exception as e:
+                    self.log_add(f"DXF 读取失败，所有编码尝试均异常: {str(e)}")
+                    return
+
+        msp = doc.modelspace()
+        self._parse_table_data(msp)
+        self._parse_project_info(msp)
 
     def _parse_table_data(self, msp):
-        """解析模型空间中的属性块数据"""
-        for insert in msp.query("INSERT"):  # 提取并清洗属性文本            
+        """解析属性块 INSERT 生成 BOM，兼容多字段、过滤干扰块"""
+        for insert in msp.query("INSERT"):
             attr_texts = [self._clean_text(attr.dxf.text) for attr in insert.attribs]
-            if not any(s.strip() for s in attr_texts): continue    # 过滤全空属性
-            match len(attr_texts):
-                case 8: # 零件明细行                    
-                    pos = insert.dxf.insert
-                    attr_texts.extend([round(pos.x), round(pos.y)]) # 注入坐标
-                    self.boms.append(dict(zip(self.bom_keys, attr_texts)))    # 映射到字典
-                case 5: # 表格尾部信息页码，旧表是17，新表是5
-                    self.file_count += 1
-                case _:
-                    self.log_add(f"意外的属性长度 {len(attr_texts)} -> {attr_texts}")
-        if self.boms:            
-            self.boms.sort(key=lambda x: (x["x"], -x["y"])) # x轴增序，y轴降序
+            attr_len = len(attr_texts)
+
+            # ========== 1. 纯单属性块(尺寸/标注)：直接跳过，不记错误 ==========
+            if attr_len == 1:
+                continue
+
+            # 过滤全空行
+            if not any(s.strip() for s in attr_texts):
+                continue
+
+            pos = insert.dxf.insert
+            x = round(pos.x, 2)
+            y = round(pos.y, 2)
+
+            # ========== 2. 原5字段：分页/页码行 ==========
+            if attr_len == 5:
+                self.file_count += 1
+                continue
+
+            # ========== 3. 标准8字段 BOM 明细行（原有逻辑） ==========
+            if attr_len == 8:
+                attr_texts.extend([x, y])
+                bom_item = dict(zip(self.bom_keys, attr_texts))
+                self.boms.append(bom_item)
+                continue
+
+            # ========== 4. 10 / 17 字段 扩展BOM行：截取前8个有效字段做兼容 ==========
+            if attr_len in (10, 17):
+                # 截取前8列作为标准BOM字段，后面多余字段舍弃
+                cut_attr = attr_texts[:8]
+                cut_attr.extend([x, y])
+                bom_item = dict(zip(self.bom_keys, cut_attr))
+                self.boms.append(bom_item)
+                continue
+
+            # ========== 5. 真正未知字段数：仅此处记录异常 ==========
+            self.log_add(f"未知属性字段数量: {attr_len} -> {attr_texts}")
+
+        # 按坐标排序
+        if self.boms:
+            self.boms.sort(key=lambda item: (item["x"], -item["y"]))
 
     def _parse_project_info(self, msp):
-        """解析 MTEXT 中的项目元数据并校验一致性"""
-        mtexts = msp.query("MTEXT")
-        # if self.file_count != len(mtexts):
-        #     self.log_add(f"文件数[{self.file_count}]与页面数[{len(mtexts)}]不符")
-        for mtext in mtexts:
-            chunks = self._clean_text(mtext.dxf.text).replace(":", "").replace("：", "").split()
-            for chunk in chunks:    # 按空格分割后的字符串
-                for label, attr_name in self.project_keys.items():
-                    if label in chunk:
-                        new_value = chunk.replace(label, "").strip()
-                        if not new_value: continue # 跳过空值
-                        current_value = getattr(self, attr_name)                        
-                        if current_value:  # 如果已存在
-                            if current_value != new_value:  # 且值不一致，记录错误 
-                                self.log_add(f"{label}不一致: {current_value} != {new_value}")
-                        else:                            
-                            setattr(self, attr_name, new_value) # 第一次发现，进行赋值
+        """解析 MTEXT 项目信息"""
+        for mtext in msp.query("MTEXT"):
+            clean_txt = self._clean_text(mtext.dxf.text)
+            if not clean_txt:
+                continue
+            # 按冒号分割，提升准确率
+            for label, attr_name in self.project_keys.items():
+                if label in clean_txt:
+                    parts = re.split(r"[:：]", clean_txt, maxsplit=1)
+                    if len(parts) < 2:
+                        continue
+                    val = parts[1].strip()
+                    if not val:
+                        continue
+                    old_val = getattr(self, attr_name)
+                    if old_val is None:
+                        setattr(self, attr_name, val)
+                    else:
+                        if old_val != val:
+                            self.log_add(f"{label} 前后不一致: {old_val} vs {val}")
 
 
 if __name__ == "__main__":
-    # dwg_path = r"c:\users\panzheng\desktop\1\1.dwg"
-    # dxf_path = dwg2dxf(dwg_path)
-    dxf_path = r"c:\users\panzheng\desktop\1\3.dxf"
+    # ========== 1. DWG 转 DXF 示例（WSL 路径 / Windows 路径都支持） ==========
+    # dwg_file = r"C:\Users\panzheng\Desktop\1\横向移动车.dwg"
+    # out_dxf = dwg2dxf(dwg_file, dxf_dir=r"C:\Users\panzheng\Desktop\1", fix_CODEPAGE=True)
+    # print("转换完成:", out_dxf)
+
+    # ========== 2. 直接解析 DXF 示例 ==========
+    dxf_path = r"1.dxf"
     dxf_data = Dxf2List(dxf_path)
-    
-    print(dxf_data.project_code)
-    print(dxf_data.project_name)
-    print(dxf_data.project_no)
-    print(dxf_data.file_count)
-    print(dxf_data.log)
-    print(type(dxf_data.boms))
-    
+
+    print("项目代号:", dxf_data.project_code)
+    print("项目名称:", dxf_data.project_name)
+    print("合同号:", dxf_data.project_no)
+    print("分页数量:", dxf_data.file_count)
+    print("解析日志:", dxf_data.log)
+    print("BOM 列表:", dxf_data.boms)

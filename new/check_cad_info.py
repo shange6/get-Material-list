@@ -10,64 +10,13 @@ from ezdxf.addons import odafc
 from rich.console import Console
 from rich.table import Table
 from rich.live import Live
+from rich.align import Align
 
 from cad_extractor import extract_drawing_data
 import cad_analyzer
 
 # ODA File Converter 配置
 ezdxf.options.set("odafc-addon", "win_exec_path", r"C:\Program Files\ODA\ODAFileConverter 27.1.0\ODAFileConverter.exe")
-
-
-def _extract_thickness_from_spec(spec_str: str) -> float:
-    """
-    从规格/型号文本中提取型材厚度值（例如从 '50x50x5'、'∮50x5' 提取最小数值 5.0 作为厚度）。
-    """
-    import re
-    if not spec_str or spec_str == "-":
-        return 0.0
-    # 提取标明长度前的型号部分
-    cross_section = spec_str.split('，L=')[0].split(',L=')[0].split('，l=')[0].split(',l=')[0].strip()
-    cross_norm = cross_section.lower().replace('×', 'x').replace('*', 'x')
-    if 'x' in cross_norm:
-        parts = cross_norm.split('x')
-        nums = []
-        for p in parts:
-            m = re.search(r'(\d+(?:\.\d+)?)', p)
-            if m:
-                nums.append(float(m.group(1)))
-        if nums:
-            return min(nums)
-    return 0.0
-
-
-def _calculate_diameter(data) -> float:
-    """
-    计算直径：获取图中所有的标注，找到带有φ符号的所有标注，取最大的那个值，为直径。
-    """
-    import re
-    dia_vals = []
-    # ezdxf 把 %%c, φ 等符号在 clean_text 中统一规范化为了 '∮'
-    for meas, clean_text, dimtype, _, _, _ in data.dimension_data:
-        # 找到带有 φ 符号（在 clean_text 中表现为 '∮'，或者是直径标注类型）的标注
-        if '∮' in clean_text or (dimtype & 7) == 3:
-            # 优先提取紧跟在 ∮ 之后的数字
-            m = re.search(r'∮\s*(\d+(?:\.\d+)?)', clean_text)
-            if m:
-                val = float(m.group(1))
-            else:
-                # 否则，如果 text 中有任何数字，提取所有的数字
-                nums = [float(x) for x in re.findall(r'(\d+(?:\.\d+)?)', clean_text)]
-                if nums:
-                    val = max(nums)
-                else:
-                    # 否则使用几何测量值
-                    val = meas
-            dia_vals.append(val)
-    if dia_vals:
-        return max(dia_vals)
-    return 0.0
-
-
 
 def process_dwgs_generator(directory: str, filter_name: str = None):
     """
@@ -93,87 +42,77 @@ def process_dwgs_generator(directory: str, filter_name: str = None):
         try:
             # 1. 抽取原始图纸特征
             data = extract_drawing_data(filepath)
-            print(f"  [零件名称] {data.part_name}")
-            weight_val = cad_analyzer.extract_weight(data)
+
+            # 2. 提取各项内容的值 (使用 get_ 开头的独立函数)
+            part_name = cad_analyzer.get_part_name(data)
+            print(f"  [零件名称] {part_name}")
+
+            weight_val = cad_analyzer.get_weight(data)
             print(f"  [重量] {weight_val}")
 
-            # 2. 外购标记判定
-            if cad_analyzer.check_if_purchased(data):
+            # 初始设计厚度
+            initial_thickness = cad_analyzer.extract_thickness(data)
+
+            # 获取材料类型并根据外购/结合件单独截断处理
+            part_type = cad_analyzer.get_material_type(data, initial_thickness)
+            if part_type == "外购":
                 print(f"  [外购记录] 文件 {filename} 是外购件。")
-                yield (str(row_idx), filename, data.part_name, "外购", "-", "-", "-", "-", weight_val, "-", "外购")
+                yield (str(row_idx), filename, part_name, "外购", "-", "-", "-", "-", weight_val, "-", "外购")
                 row_idx += 1
                 continue
 
-            # 3. 结合件判定
-            if cad_analyzer.classify_assembly_or_part(data) == "结合件":
+            if part_type == "结合件":
                 print(f"  [结合件记录] 文件 {filename} 是结合件。")
-                yield (str(row_idx), filename, data.part_name, "结合件", "-", "-", "-", "-", weight_val, "-", "结合件")
+                yield (str(row_idx), filename, part_name, "结合件", "-", "-", "-", "-", weight_val, "-", "结合件")
                 row_idx += 1
                 continue
 
-            # 4. 分析厚度、类型、长宽和图形数
-            thickness = cad_analyzer.extract_thickness(data)
-            part_type = cad_analyzer.classify_part_type(data, thickness)
-            
-            # 圆钢特殊逻辑：如果是圆钢，首先将初始厚度置零
-            if part_type == "圆钢":
-                thickness = 0.0
-                
-            length, width, shapes_count, fallback_thickness = cad_analyzer.analyze_dimensions(data, thickness)
+            # 长度与宽度
+            length = cad_analyzer.get_length(data, initial_thickness)
+            width = cad_analyzer.get_width(data, initial_thickness)
 
-            # 圆钢特殊逻辑：如果是圆钢，不参与/废弃厚度后备计算
+            # 圆钢特殊逻辑：如果是圆钢，不展示初始厚度
             if part_type == "圆钢":
-                fallback_thickness = 0.0
+                initial_thickness = 0.0
 
-            # 状态与厚度提取/展示处理
+            # 规格型号
+            spec_str = cad_analyzer.get_specification(data, part_type, length, initial_thickness)
+
+            # 最终计算厚度
+            thickness = cad_analyzer.get_thickness(data, part_type, spec_str)
+
+            # 图形数
+            shapes_count = cad_analyzer.get_shape_count(data)
+
+            # 备注列格式化输出 (备注如果没有可备注的，就不用填写了，这里赋空字符串 "")
             status_str = ""
             if part_type == "板材":
-                # 板材厚度逻辑保持正确，无需更改
-                if thickness == 0.0 and fallback_thickness > 0.0:
-                    thickness = fallback_thickness
+                if initial_thickness == 0.0 and thickness > 0.0:
                     status_str = "计算厚度"
                     print(f"  [厚度计算] 使用最小图形标注值作为厚度: {thickness}")
 
-                thickness_str = f"{thickness:.1f}" if thickness > 0.0 else "未标明"
-                spec_str = "-"
-                length_str = f"{length:.2f}"
-                width_str = f"{width:.2f}"
+                thickness_str = str(thickness) if thickness > 0.0 else "未标明"
+                length_str = str(length)
+                width_str = str(width)
             else:  # 型材
                 if part_type == "圆钢":
-                    # 圆钢：不计算和展示厚度，厚度列显示为 "-"
                     thickness_str = "-"
-                    
-                    # 计算直径，并使用标准φ符号写入规格栏
-                    dia = _calculate_diameter(data)
-                    fmt_num_fn = lambda v: str(int(v)) if v.is_integer() else f"{v:.2f}".rstrip('0').rstrip('.')
-                    if dia > 0.0:
-                        spec_str = f"φ{fmt_num_fn(dia)}，L={fmt_num_fn(length)}"
-                    else:
-                        orig_spec = cad_analyzer.get_profile_specification(data, length, thickness)
-                        spec_str = orig_spec.replace('∮', 'φ')
                 else:
-                    # 首先从型号中提取厚度
-                    spec_str = cad_analyzer.get_profile_specification(data, length, thickness)
-                    extracted_thickness = _extract_thickness_from_spec(spec_str)
+                    extracted_thickness = cad_analyzer.extract_thickness_from_spec(spec_str)
+                    if initial_thickness == 0.0 and extracted_thickness <= 0.0 and thickness > 0.0:
+                        status_str = "计算厚度"
+                        print(f"  [厚度计算] 型材使用最小图形标注值作为厚度: {thickness}")
+                    thickness_str = str(thickness) if thickness > 0.0 else "-"
 
-                    if extracted_thickness > 0.0:
-                        thickness = extracted_thickness
-                    else:
-                        # 其次如果没有型号或型号字符串不标准，则需要计算厚度
-                        if fallback_thickness > 0.0:
-                            thickness = fallback_thickness
-                            status_str = "计算厚度"
-                            print(f"  [厚度计算] 型材使用最小图形标注值作为厚度: {thickness}")
-                        else:
-                            thickness = 0.0
-
-                    thickness_str = f"{thickness:.1f}" if thickness > 0.0 else "-"
-                
-                length_str = f"{length:.2f}"
+                length_str = str(length)
                 width_str = "-"
 
-            yield (str(row_idx), filename, data.part_name, part_type,
+            yield (str(row_idx), filename, part_name, part_type,
                    spec_str, thickness_str, length_str, width_str, weight_val, str(shapes_count), status_str)
+            row_idx += 1
+
+        except Exception as e:
+            yield (str(row_idx), filename, "解析失败", "-", "-", "-", "-", "-", "-", "-", f"错误: {str(e)}")
             row_idx += 1
 
         except Exception as e:
@@ -188,17 +127,17 @@ def print_result_table(directory: str, filter_name: str = None):
     console = Console(width=155)
     table = Table(title="[CAD 图纸零件尺寸与厚度提取结果]", show_header=True, header_style="bold magenta")
 
-    table.add_column("序号",     width=6,  justify="center")
-    table.add_column("图纸文件名", width=22, justify="left")
-    table.add_column("零件名称",  width=18, justify="center")
-    table.add_column("材料类型",  width=8,  justify="center")
-    table.add_column("规格/型号", width=18, justify="left")
-    table.add_column("厚度", width=10, justify="right")
-    table.add_column("图面长度",  width=10, justify="right")
-    table.add_column("图面宽度",  width=10, justify="right")
-    table.add_column("单重", width=10, justify="right")
-    table.add_column("图形数", width=8, justify="center")
-    table.add_column("备注", width=10, justify="left")
+    table.add_column("序号", width=5, justify="center")
+    table.add_column(Align("图纸文件名", align="center"), width=22, justify="left")
+    table.add_column(Align("零件名称", align="center"),  width=18, justify="center")
+    table.add_column(Align("材料类型", align="center"),  width=8,  justify="center")
+    table.add_column(Align("规格/型号", align="center"), width=16, justify="left")
+    table.add_column(Align("厚度", align="center"), width=6, justify="right")
+    table.add_column(Align("图面长度", align="center"),  width=8, justify="right")
+    table.add_column(Align("图面宽度", align="center"),  width=8, justify="right")
+    table.add_column(Align("单重", align="center"), width=8, justify="right")
+    table.add_column(Align("图形数", align="center"), width=6, justify="center")
+    table.add_column(Align("备注", align="center"), width=10, justify="left")
 
     with Live(table, refresh_per_second=4, console=console):
         for row in process_dwgs_generator(directory, filter_name):

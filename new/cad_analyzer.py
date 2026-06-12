@@ -29,6 +29,30 @@ from cad_config import (
     DIAMETER_REPLACE_RE
 )
 
+def parse_num_from_str(s: str) -> int | float:
+    """
+    自适应解析数字：如果输入字符串在数学上表示整数，则转换为 int，否则为 float。
+    """
+    if not s:
+        return 0
+    try:
+        val = float(s)
+        if val.is_integer():
+            return int(val)
+        return val
+    except ValueError:
+        return 0
+
+
+def clean_num_type(v: float) -> int | float:
+    """
+    清洗数字类型：若是整数（如 200.0），转换为 int；否则保留 float。
+    """
+    if isinstance(v, (int, float)) and float(v).is_integer():
+        return int(v)
+    return v
+
+
 def check_if_purchased(data) -> bool:
     """
     检查零件是否为外购件。
@@ -87,18 +111,12 @@ def extract_thickness(data) -> float:
     for _, clean in data.raw_texts:
         m = THICKNESS_PATTERN.search(clean)
         if m:
-            try:
-                candidates.append(float(m.group(1)))
-            except ValueError:
-                pass
+            candidates.append(parse_num_from_str(m.group(1)))
 
     for block_name, tag, raw, clean in data.insert_attributes:
         m = THICKNESS_PATTERN.search(clean)
         if m:
-            try:
-                candidates.append(float(m.group(1)))
-            except ValueError:
-                pass
+            candidates.append(parse_num_from_str(m.group(1)))
 
     if not candidates:
         return 0.0
@@ -348,20 +366,29 @@ def get_numeric_dimensions_on_component(data, comp, tol=15.0, max_val=None) -> l
         # 由于 clean_text 中已移除了所有特殊符号，因此直接正则匹配纯数字即可
         m = re.match(r'^(\d+(?:\.\d+)?)$', d.strip())
         if m:
-            try:
-                val = float(m.group(1))
-                if val > 0.0:
-                    if max_val is None or val <= max_val:
-                        numeric_vals.append(val)
-            except ValueError:
-                pass
+            val = parse_num_from_str(m.group(1))
+            if val > 0.0:
+                if max_val is None or val <= max_val:
+                    numeric_vals.append(val)
     return numeric_vals
 
 
-def _has_numeric_dimensions(data, comp, tol=15.0) -> bool:
+def _has_numeric_or_diameter_dimensions(data, comp, tol=15.0) -> bool:
+    """
+    检查组件是否有数字标注或直径标注。
+    """
     if not data or not hasattr(data, "dimension_data") or not data.dimension_data:
         return False
-    return len(get_numeric_dimensions_on_component(data, comp, tol=tol)) > 0
+    dims = get_dimensions_on_component(data, comp, tol=tol)
+    for d in dims:
+        d_clean = d.strip()
+        # 1. 检查是否为纯数字标注
+        if re.match(r'^(\d+(?:\.\d+)?)$', d_clean):
+            return True
+        # 2. 检查是否包含直径符号 '∮' 或 '直径' 或 'diameter' 等
+        if '∮' in d_clean or '直径' in d_clean or 'diameter' in d_clean:
+            return True
+    return False
 
 
 def get_shape_count_and_min_area_shape(entities: list, data=None) -> tuple[int, dict | None, list]:
@@ -417,31 +444,114 @@ def get_shape_count_and_min_area_shape(entities: list, data=None) -> tuple[int, 
         if not placed:
             merged_components.append(comp)
 
-    components = merged_components
+    # 1. 闭合过滤：仅保留完全闭合的图形。如果没有闭合的图形，直接返回 0。
+    closed_components = [c for c in merged_components if _check_component_closed(c['entities'])]
+    if not closed_components:
+        return 0, None, []
 
-    # 4. 闭合过滤
-    closed_components = [c for c in components if _check_component_closed(c['entities'])]
-    active_components = closed_components if closed_components else components
+    # 2. 面积过滤：把面积小于 1.0 的图形过滤掉
+    valid_components = []
+    for c in closed_components:
+        x1, y1, x2, y2 = c['bbox']
+        area = (x2 - x1) * (y2 - y1)
+        if area >= 1.0:
+            valid_components.append(c)
 
-    # 5. 寻找最小面积的有效图形（面积 >= 1.0）
-    valid_components = [
-        c for c in active_components
-        if (c['bbox'][2] - c['bbox'][0]) * (c['bbox'][3] - c['bbox'][1]) >= 1.0
-    ]
-    
+    # 3. 标注过滤：过滤掉既没有数字标注也没有直径标注的图形
+    final_components = []
     if data is not None:
-        components_with_dims = [
-            c for c in valid_components
-            if _has_numeric_dimensions(data, c, tol=15.0)
-        ]
-        if components_with_dims:
-            valid_components = components_with_dims
+        for c in valid_components:
+            if _has_numeric_or_diameter_dimensions(data, c, tol=15.0):
+                final_components.append(c)
+    else:
+        final_components = valid_components
 
+    # 4. 获取最小面积的图形（作为 fallback 计算厚度的依据）
     min_comp = None
-    if valid_components:
-        min_comp = min(valid_components, key=lambda c: (c['bbox'][2] - c['bbox'][0]) * (c['bbox'][3] - c['bbox'][1]))
+    if final_components:
+        min_comp = min(final_components, key=lambda c: (c['bbox'][2] - c['bbox'][0]) * (c['bbox'][3] - c['bbox'][1]))
 
-    return len(active_components), min_comp, active_components
+    return len(final_components), min_comp, final_components
+
+
+def extract_dimensions_normal(data, max_comp: dict | None, is_profile: bool) -> tuple[float, float]:
+    """
+    正常提取逻辑（有效闭合图形数 > 0）：根据标注分类（水平/垂直）和最大图形包围盒计算长宽。
+    """
+    horiz_vals = []
+    vert_vals = []
+    
+    # 第一阶段：先提取纯数字的标注（即完全只有数字或数字带小数点的文本）
+    for meas, clean_text, _, dp2, dp3, angle in data.dimension_data:
+        clean_text_strip = clean_text.strip()
+        # 排除直径标注以防止污染长度和宽度计算
+        if any(sym in clean_text_strip for sym in ('∮', '直径', 'diameter')):
+            continue
+        pure_num_match = re.match(r'^(\d+(?:\.\d+)?)$', clean_text_strip)
+        if pure_num_match:
+            val = parse_num_from_str(pure_num_match.group(1))
+            if val > 0:
+                dx = abs(dp2[0] - dp3[0])
+                dy = abs(dp2[1] - dp3[1])
+                if dx >= dy:
+                    horiz_vals.append((meas, val))
+                else:
+                    vert_vals.append((meas, val))
+
+    # 第二阶段：如果没有找到任何纯数字的标注，则提取带有公差的标注（提取前面的数字）
+    if not horiz_vals and not vert_vals:
+        for meas, clean_text, _, dp2, dp3, angle in data.dimension_data:
+            clean_text_strip = clean_text.strip()
+            # 排除直径标注以防止污染长度 and 宽度计算
+            if any(sym in clean_text_strip for sym in ('∮', '直径', 'diameter')):
+                continue
+            # 匹配数字开头且带有公差修饰符的标注（如 29%%P0.05, 29±0.05, 29+0.1, 29-0.2 等）
+            tol_match = re.match(r'^\s*(\d+(?:\.\d+)?)\s*(?:%%[pP]|±|[+-]\s*\d)', clean_text_strip)
+            if tol_match:
+                val = parse_num_from_str(tol_match.group(1))
+                if val > 0:
+                    dx = abs(dp2[0] - dp3[0])
+                    dy = abs(dp2[1] - dp3[1])
+                    if dx >= dy:
+                        horiz_vals.append((meas, val))
+                    else:
+                        vert_vals.append((meas, val))
+
+    has_override = False
+    override_w = override_h = 0.0
+    if horiz_vals:
+        max_h_meas, max_h_val = max(horiz_vals, key=lambda x: x[0])
+        override_w = max_h_val
+        has_override = True
+    if vert_vals:
+        max_v_meas, max_v_val = max(vert_vals, key=lambda x: x[0])
+        override_h = max_v_val
+        has_override = True
+
+    best_w = best_h = 0.0
+    if has_override:
+        if not is_profile:
+            if override_w == 0.0 and max_comp is not None:
+                override_w = max_comp['bbox'][2] - max_comp['bbox'][0]
+            if override_h == 0.0 and max_comp is not None:
+                override_h = max_comp['bbox'][3] - max_comp['bbox'][1]
+        best_w, best_h = override_w, override_h
+    else:
+        # 如果是板材且没有找到任何线性标注，但有直径标注，说明是圆形板材
+        # 直接使用最大直径作为长和宽，防止包围盒被其他辅助线/引线拉长
+        if not is_profile:
+            dia = calculate_diameter(data)
+            if dia > 0.0:
+                best_w = best_h = dia
+        
+        if best_w == 0.0 and best_h == 0.0:
+            if max_comp is not None:
+                best_w = max_comp['bbox'][2] - max_comp['bbox'][0]
+                best_h = max_comp['bbox'][3] - max_comp['bbox'][1]
+
+    res_max = max(best_w, best_h)
+    res_min = min(best_w, best_h)
+    return clean_num_type(res_max), clean_num_type(res_min)
 
 
 def analyze_dimensions(data, thickness_val: float) -> tuple[float, float, int, float]:
@@ -449,12 +559,23 @@ def analyze_dimensions(data, thickness_val: float) -> tuple[float, float, int, f
     空间几何聚类与零件主尺寸 (长、宽、图形数、计算厚度) 解析核心算法。
     """
     entities = data.geom_entities
+    
+    # 判断是否为型材零件（对于型材，若有图面尺寸标注则强行使用标注尺寸，无需通过包围盒修正）
+    part_type = classify_part_type(data, thickness_val)
+    is_profile = part_type not in ("板材", "外购", "结合件")
+
     if not entities:
-        return 0.0, 0.0, 0, 0.0
+        # 兜底：物理图元为空，调用正常尺寸计算函数（由于物理图元为空，max_comp为None）
+        length, width = extract_dimensions_normal(data, max_comp=None, is_profile=is_profile)
+        print(f"  [图形数为0兜底] 物理图元为空，调用正常尺寸计算函数: 长度={length}, 宽度={width}")
+        return length, width, 0, 0.0
 
     shapes_count, min_comp, active_components = get_shape_count_and_min_area_shape(entities, data=data)
     if shapes_count == 0:
-        return 0.0, 0.0, 0, 0.0
+        # 兜底：图形数为0，调用正常尺寸计算函数（由于图形数为0，max_comp为None）
+        length, width = extract_dimensions_normal(data, max_comp=None, is_profile=is_profile)
+        print(f"  [图形数为0兜底] 图形数为0，调用正常尺寸计算函数: 长度={length}, 宽度={width}")
+        return length, width, 0, 0.0
 
     # 5. Fallback 计算厚度提取与常用厚度拦截校验
     min_shape_thickness_fallback = 0.0
@@ -468,19 +589,14 @@ def analyze_dimensions(data, thickness_val: float) -> tuple[float, float, int, f
         for meas, clean_text, _, _, _, _ in data.dimension_data:
             pure_num = re.match(r'^(\d+(?:\.\d+)?)$', clean_text.strip())
             if pure_num:
-                try:
-                    val = float(pure_num.group(1))
-                    if 0 < val <= MAX_THICKNESS_CANDIDATE:
-                        all_pure_nums.append(val)
-                except ValueError:
-                    pass
+                val = parse_num_from_str(pure_num.group(1))
+                if 0 < val <= MAX_THICKNESS_CANDIDATE:
+                    all_pure_nums.append(val)
         if all_pure_nums:
             min_shape_thickness_fallback = min(all_pure_nums)
 
-    # 【最新厚度规则校验拦截点】
-    # 若计算厚度不是整数、或者不在常用厚度集（COMMON_PLATE_THICKNESSES）内，则直接废弃设为 0.0 (空)
     if min_shape_thickness_fallback > 0.0:
-        is_int = min_shape_thickness_fallback.is_integer()
+        is_int = float(min_shape_thickness_fallback).is_integer()
         val_int = int(min_shape_thickness_fallback) if is_int else 0
         if (not is_int) or (val_int not in COMMON_PLATE_THICKNESSES):
             min_shape_thickness_fallback = 0.0
@@ -496,46 +612,10 @@ def analyze_dimensions(data, thickness_val: float) -> tuple[float, float, int, f
             max_area = w * h
             max_comp = comp
 
-    horiz_vals = []
-    vert_vals = []
-    for meas, clean_text, _, dp2, dp3, angle in data.dimension_data:
-        pure_num_match = re.match(r'^(\d+(?:\.\d+)?)$', clean_text)
-        if not pure_num_match:
-            continue
-        val = float(pure_num_match.group(1))
-        if val <= 0:
-            continue
-        dx = abs(dp2[0] - dp3[0])
-        dy = abs(dp2[1] - dp3[1])
-        if dx >= dy:
-            horiz_vals.append((meas, val))
-        else:
-            vert_vals.append((meas, val))
+    # 调用抽离出的正常尺寸计算函数
+    best_l, best_w = extract_dimensions_normal(data, max_comp, is_profile)
 
-    has_override = False
-    override_w = override_h = 0.0
-    if horiz_vals:
-        max_h_meas, max_h_val = max(horiz_vals, key=lambda x: x[0])
-        override_w = max_h_val
-        has_override = True
-    if vert_vals:
-        max_v_meas, max_v_val = max(vert_vals, key=lambda x: x[0])
-        override_h = max_v_val
-        has_override = True
-
-    best_w = best_h = 0.0
-    if has_override:
-        if override_w == 0.0 and max_comp is not None:
-            override_w = max_comp['bbox'][2] - max_comp['bbox'][0]
-        if override_h == 0.0 and max_comp is not None:
-            override_h = max_comp['bbox'][3] - max_comp['bbox'][1]
-        best_w, best_h = override_w, override_h
-    else:
-        if max_comp is not None:
-            best_w = max_comp['bbox'][2] - max_comp['bbox'][0]
-            best_h = max_comp['bbox'][3] - max_comp['bbox'][1]
-
-    return max(best_w, best_h), min(best_w, best_h), shapes_count, min_shape_thickness_fallback
+    return clean_num_type(best_l), clean_num_type(best_w), shapes_count, clean_num_type(min_shape_thickness_fallback)
 
 
 def get_profile_specification(data, length: float, thickness: float) -> str:
@@ -740,3 +820,334 @@ def get_profile_specification(data, length: float, thickness: float) -> str:
             res = f"无，L={L}"
 
     return res
+
+
+# ==============================================================================
+# 公共辅助/业务抽取函数 (满足第 5 条要求，有可能被其他函数调用的公共函数单独抽离)
+# ==============================================================================
+
+def calculate_diameter(data) -> float:
+    """
+    计算直径：获取图中所有的标注，找到带有φ符号的所有标注，取最大的那个值，为直径。
+    """
+    dia_vals = []
+    # ezdxf 把 %%c, φ 等符号在 clean_text 中统一规范化为了 '∮'
+    for meas, clean_text, dimtype, _, _, _ in data.dimension_data:
+        # 找到带有 φ 符号（在 clean_text 中表现为 '∮'，或者是直径标注类型）的标注
+        if '∮' in clean_text or (dimtype & 7) == 3:
+            # 优先提取紧跟在 ∮ 之后的数字
+            m = re.search(r'∮\s*(\d+(?:\.\d+)?)', clean_text)
+            if m:
+                val = float(m.group(1))
+            else:
+                # 否则，如果 text 中有任何数字，提取所有的数字
+                nums = [float(x) for x in re.findall(r'(\d+(?:\.\d+)?)', clean_text)]
+                if nums:
+                    val = max(nums)
+                else:
+                    # 否则使用几何测量值
+                    val = meas
+            dia_vals.append(val)
+    if dia_vals:
+        return max(dia_vals)
+    return 0.0
+
+
+def extract_thickness_from_spec(spec_str: str) -> float:
+    """
+    从规格/型号文本中提取型材厚度值（例如从 '50x50x5'、'∮50x5' 提取最小数值 5.0 作为厚度）。
+    """
+    if not spec_str or spec_str == "-":
+        return 0.0
+    # 提取标明长度前的型号部分
+    cross_section = spec_str.split('，L=')[0].split(',L=')[0].split('，l=')[0].split(',l=')[0].strip()
+    cross_norm = cross_section.lower().replace('×', 'x').replace('*', 'x')
+    if 'x' in cross_norm:
+        parts = cross_norm.split('x')
+        nums = []
+        for p in parts:
+            m = re.search(r'(\d+(?:\.\d+)?)', p)
+            if m:
+                nums.append(float(m.group(1)))
+        if nums:
+            return min(nums)
+    return 0.0
+
+
+# ==============================================================================
+# 高效几何计算缓存机制 (避免 get_length/get_width/get_shape_count 等多次运算慢速几何聚类)
+# ==============================================================================
+
+def _analyze_dimensions_cached(data, initial_thickness: float) -> tuple[float, float, int, float]:
+    """
+    针对 DTO 实例缓存并共享高开销的几何空间解析结果 (长度、宽度、图形数、Fallback 计算厚度)。
+    """
+    cache_key = f"_cached_dims_{initial_thickness}"
+    if not hasattr(data, cache_key):
+        val = analyze_dimensions(data, initial_thickness)
+        setattr(data, cache_key, val)
+    return getattr(data, cache_key)
+
+
+# ==============================================================================
+# 3. 统一属性获取 Getter 接口 (满足第 3 条要求，全部以 get_ 开头，逻辑保持不变)
+# ==============================================================================
+
+def get_part_name(data) -> str:
+    """
+    获取零件名称。
+    """
+    return data.part_name
+
+
+def get_material_type(data, initial_thickness: float) -> str:
+    """
+    获取材料类型 (例如 "板材", "外购", "结合件", "圆钢", "钢管", "角钢" 等)。
+    """
+    if check_if_purchased(data):
+        return "外购"
+    if classify_assembly_or_part(data) == "结合件":
+        return "结合件"
+    return classify_part_type(data, initial_thickness)
+
+
+def get_length(data, initial_thickness: float) -> float:
+    """
+    获取零件图面长度。
+    """
+    length, _, _, _ = _analyze_dimensions_cached(data, initial_thickness)
+    return clean_num_type(length)
+
+
+def get_width(data, initial_thickness: float) -> float:
+    """
+    获取零件图面宽度 (若为型材，由调用方负责格式化为 "-")。
+    """
+    _, width, _, _ = _analyze_dimensions_cached(data, initial_thickness)
+    return clean_num_type(width)
+
+
+def get_shape_count(data) -> int:
+    """
+    获取零件图面的有效闭合图形个数。
+    """
+    # 这里的 thickness 对图形数的计算没有影响，故传入 0.0 即可
+    _, _, shapes_count, _ = _analyze_dimensions_cached(data, 0.0)
+    return shapes_count
+
+
+def get_specification(data, material_type: str, length: float, initial_thickness: float) -> str:
+    """
+    获取规格/型号字符串描述。
+    """
+    if material_type in ("外购", "结合件", "板材"):
+        return "-"
+
+    def fmt_num(v: float) -> str:
+        return str(int(v)) if v.is_integer() else f"{v:.2f}".rstrip('0').rstrip('.')
+
+    # 1. 针对钢管、铜管、圆管的规格型号更新
+    part_name_lower = data.part_name.lower()
+    filename_lower = data.filename_lower
+    is_pipe_or_sleeve = (
+        material_type in ("铜管", "钢管", "圆管") or
+        (material_type == "型材" and any(kw in part_name_lower or kw in filename_lower for kw in ("套", "管", "铜", "steel", "copper", "pipe", "sleeve")))
+    )
+
+    if is_pipe_or_sleeve:
+        spec_str = get_profile_specification(data, length, initial_thickness)
+        extracted_thickness = extract_thickness_from_spec(spec_str)
+        if extracted_thickness <= 0.0:
+            fallback_thickness, max_dia = calculate_pipe_thickness_fallback_and_max_dia(data)
+            if fallback_thickness > 0.0 and max_dia > 0.0:
+                updated_spec = f"φ{fmt_num(max_dia)}x{fmt_num(fallback_thickness)}，L={fmt_num(length)}"
+                print(f"  [规格型号更新] 管类/套类计算厚度完毕，更新规格型号为: {updated_spec}")
+                return updated_spec
+        return spec_str.replace('∮', 'φ')
+
+    # 2. 针对角钢的规格型号更新
+    if material_type == "角钢":
+        spec_str = get_profile_specification(data, length, initial_thickness)
+        extracted_thickness = extract_thickness_from_spec(spec_str)
+        if extracted_thickness <= 0.0:
+            shapes_count, min_comp, active_components = get_shape_count_and_min_area_shape(data.geom_entities, data=data)
+            # 确定是否存在合法的 fallback 厚度
+            fallback_thickness = 0.0
+            # 1. 优先从最小图形找
+            if min_comp:
+                numeric_dims = get_numeric_dimensions_on_component(data, min_comp, tol=30.0, max_val=MAX_THICKNESS_CANDIDATE)
+                if numeric_dims:
+                    min_val = min(numeric_dims)
+                    is_int = min_val.is_integer()
+                    val_int = int(min_val) if is_int else 0
+                    if is_int and (val_int in COMMON_PLATE_THICKNESSES):
+                        fallback_thickness = min_val
+            # 2. 兜底从整图找最小纯数字
+            if fallback_thickness == 0.0:
+                all_pure_nums = []
+                for meas, clean_text, _, _, _, _ in data.dimension_data:
+                    clean_text_strip = clean_text.strip()
+                    if any(sym in clean_text_strip for sym in ('∮', '直径', 'diameter')):
+                        continue
+                    pure_num_match = re.match(r'^(\d+(?:\.\d+)?)$', clean_text_strip)
+                    if pure_num_match:
+                        try:
+                            val = float(pure_num_match.group(1))
+                            if 0 < val <= MAX_THICKNESS_CANDIDATE:
+                                all_pure_nums.append(val)
+                        except ValueError:
+                            pass
+                if all_pure_nums:
+                    min_val = min(all_pure_nums)
+                    is_int = min_val.is_integer()
+                    val_int = int(min_val) if is_int else 0
+                    if is_int and (val_int in COMMON_PLATE_THICKNESSES):
+                        fallback_thickness = min_val
+            
+            # 如果算出了 fallback 厚度
+            if fallback_thickness > 0.0:
+                # 寻找包含该厚度标注的组件作为“厚度图形”
+                thickness_comp = None
+                sorted_comps = sorted(active_components, key=lambda c: (c['bbox'][2] - c['bbox'][0]) * (c['bbox'][3] - c['bbox'][1]))
+                for c in sorted_comps:
+                    c_nums = get_numeric_dimensions_on_component(data, c, tol=30.0)
+                    if fallback_thickness in c_nums:
+                        thickness_comp = c
+                        break
+                
+                # 如果没找到，退而求其次，找面积最小且有数字标注的闭合图形
+                if not thickness_comp:
+                    for c in sorted_comps:
+                        c_nums = get_numeric_dimensions_on_component(data, c, tol=30.0)
+                        if c_nums:
+                            thickness_comp = c
+                            break
+                
+                # 获取该厚度图形的所有数字标注
+                target_dims = []
+                if thickness_comp:
+                    target_dims = get_numeric_dimensions_on_component(data, thickness_comp, tol=30.0)
+                
+                # 如果最终没有找到标注，则使用整图的标注兜底
+                if not target_dims:
+                    for meas, clean_text, _, _, _, _ in data.dimension_data:
+                        clean_text_strip = clean_text.strip()
+                        if any(sym in clean_text_strip for sym in ('∮', '直径', 'diameter')):
+                            continue
+                        pure_num_match = re.match(r'^(\d+(?:\.\d+)?)$', clean_text_strip)
+                        if pure_num_match:
+                            try:
+                                val = float(pure_num_match.group(1))
+                                if val > 0:
+                                    target_dims.append(val)
+                            except ValueError:
+                                pass
+                
+                if target_dims:
+                    target_dims.sort(reverse=True)
+                    model_str = "x".join([fmt_num(v) for v in target_dims])
+                    updated_spec = f"{model_str}，L={fmt_num(length)}"
+                    print(f"  [规格型号更新] 角钢计算厚度完毕，更新规格型号为: {updated_spec}")
+                    return updated_spec
+        return spec_str.replace('∮', 'φ')
+
+    if material_type == "圆钢":
+        dia = calculate_diameter(data)
+        if dia > 0.0:
+            return f"φ{fmt_num(dia)}，L={fmt_num(length)}"
+        else:
+            orig_spec = get_profile_specification(data, length, initial_thickness)
+            return orig_spec.replace('∮', 'φ')
+
+    # 其他型材的规格描述组装
+    orig_spec = get_profile_specification(data, length, initial_thickness)
+    return orig_spec.replace('∮', 'φ')
+
+
+def calculate_pipe_thickness_fallback_and_max_dia(data) -> tuple[float, float]:
+    """
+    计算管类零件 fallback 厚度及最大直径。
+    """
+    _, _, final_components = get_shape_count_and_min_area_shape(data.geom_entities, data=data)
+    for c in final_components:
+        dims = get_dimensions_on_component(data, c, tol=30.0)
+        diameters = set()
+        for d in dims:
+            d_lower = d.lower()
+            if '∮' in d_lower or '直径' in d_lower or 'diameter' in d_lower:
+                m = re.search(r'(?:∮|直径|diameter)\s*(\d+(?:\.\d+)?)', d_lower)
+                if m:
+                    val = float(m.group(1))
+                    if val > 0.0:
+                        diameters.add(val)
+                else:
+                    m2 = re.search(r'(\d+(?:\.\d+)?)', d_lower)
+                    if m2:
+                        val = float(m2.group(1))
+                        if val > 0.0:
+                            diameters.add(val)
+        if len(diameters) >= 2:
+            d_list = sorted(list(diameters), reverse=True)
+            return abs(d_list[0] - d_list[1]), d_list[0]
+    return 0.0, 0.0
+
+
+def calculate_pipe_thickness_fallback(data) -> float:
+    """
+    几何 Fallback 算法：针对管类/套类等型材零件在无壁厚规格时，计算其厚度。
+    """
+    thickness, _ = calculate_pipe_thickness_fallback_and_max_dia(data)
+    return thickness
+
+
+def get_thickness(data, material_type: str, spec_str: str) -> float:
+    """
+    获取零件的最终厚度。
+    """
+    if material_type == "圆钢" or material_type in ("外购", "结合件"):
+        return 0
+
+    # 1. 优先获取初始图纸设计厚度 (δ 或 t)
+    thickness = extract_thickness(data)
+
+    # 2. 如果是板材
+    if material_type == "板材":
+        if thickness == 0.0:
+            _, _, _, fallback_thickness = _analyze_dimensions_cached(data, 0.0)
+            if fallback_thickness > 0.0:
+                thickness = fallback_thickness
+        return clean_num_type(thickness)
+
+    # 3. 如果是其他型材中的管套类 (铜管、钢管、圆管等)
+    part_name_lower = data.part_name.lower()
+    filename_lower = data.filename_lower
+    is_pipe_or_sleeve = (
+        material_type in ("铜管", "钢管", "圆管") or
+        (material_type == "型材" and any(kw in part_name_lower or kw in filename_lower for kw in ("套", "管", "铜", "steel", "copper", "pipe", "sleeve")))
+    )
+
+    if is_pipe_or_sleeve:
+        extracted_thickness = extract_thickness_from_spec(spec_str)
+        if extracted_thickness > 0.0:
+            return clean_num_type(extracted_thickness)
+
+        # 遍历有效闭合图形，寻找标注中恰好含有两个不同直径标注的图形，将其直径差绝对值作为最终厚度
+        return clean_num_type(calculate_pipe_thickness_fallback(data))
+
+    # 4. 如果是其他普通型材，依然沿用原有的几何 Fallback 厚度规则
+    extracted_thickness = extract_thickness_from_spec(spec_str)
+    if extracted_thickness > 0.0:
+        return clean_num_type(extracted_thickness)
+
+    _, _, _, fallback_thickness = _analyze_dimensions_cached(data, 0.0)
+    if fallback_thickness > 0.0:
+        return clean_num_type(fallback_thickness)
+
+    return 0
+
+
+def get_weight(data) -> str:
+    """
+    获取零件的单重。
+    """
+    return extract_weight(data)
