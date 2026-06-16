@@ -1,6 +1,15 @@
 # cad_analyzer.py
 import re
 import math
+import material_info
+
+ANGLE_RE = re.compile(r'(?:∠|[lL])\s*\d+')
+CHANNEL_RE = re.compile(r'(?:\[|槽钢|[cC])\s*\d+')
+H_RE = re.compile(r'[hH]\s*\d+')
+I_RE = re.compile(r'[iI]\s*\d+')
+
+PLATE_TYPES = ("钢板", "不锈钢板", "花纹板", "锰板")
+
 from cad_config import (
     PROFILE_KEYWORDS,
     PLATE_KEYWORDS,
@@ -53,6 +62,13 @@ def clean_num_type(v: float) -> int | float:
     return v
 
 
+def fmt_num(v: float) -> str:
+    """
+    格式化浮点数为字符串，如果是整数则去除小数点，否则保留两位有效小数并去除末尾多余的零。
+    """
+    return str(int(v)) if float(v).is_integer() else f"{v:.2f}".rstrip('0').rstrip('.')
+
+
 def check_if_purchased(data) -> bool:
     """
     检查零件是否为外购件。
@@ -67,18 +83,18 @@ def check_if_purchased(data) -> bool:
 
 def classify_assembly_or_part(data) -> str:
     """
-    判断是结合件还是零件。
+    判断是组合件还是零件。
     """
     # [中文功能描述]
-    # 1. 遍历 ASSEMBLY_KEYWORDS，如果出现在 data.flattened_texts 中，返回 "结合件"。
-    # 2. 遍历 data.insert_block_names，如果含有 "明细"、"BOM"、"PARTSLIST" 等，返回 "结合件"。
+    # 1. 遍历 ASSEMBLY_KEYWORDS，如果出现在 data.flattened_texts 中，返回 "组合件"。
+    # 2. 遍历 data.insert_block_names，如果含有 "明细"、"BOM"、"PARTSLIST" 等，返回 "组合件"。
     # 3. 否则返回 "零件"。
     for kw in ASSEMBLY_KEYWORDS:
         if any(kw in txt for txt in data.flattened_texts):
-            return "结合件"
+            return "组合件"
     for name_upper in data.insert_block_names:
         if any(k in name_upper for k in ("明细", "BOM", "PARTSLIST", "PARTS LIST")):
-            return "结合件"
+            return "组合件"
     return "零件"
 
 
@@ -137,103 +153,62 @@ def get_profile_type(data) -> str:
     """
     细化型材的具体截面形状子类型。
     """
-    # [中文功能描述]
-    # 1. 根据特殊零件名判断：含"套"且含"铜"返回"铜管"，不含"铜"返回"钢管"。含"轴"或"销"返回"圆钢"。
-    # 2. 遍历 PROFILE_TYPE_MAP 进行关键字识别。
-    # 3. 若无匹配，通过特殊符号判定（∠: 角钢, [: 槽钢, ∮: 圆管/圆钢）。
-    part_name_lower = data.part_name.lower()
-    filename_lower = data.filename_lower
-
-    # 优先匹配具体映射
-    for ptype, keywords in PROFILE_TYPE_MAP:
-        if any(kw in part_name_lower or kw in filename_lower for kw in keywords):
-            return ptype
-
-    # 针对套类、轴类特型件做剥离识别
-    if any(k in part_name_lower or k in filename_lower for k in SLEEVE_KEYWORDS):
-        if any(k in part_name_lower or k in filename_lower for k in COPPER_KEYWORDS):
-            return "铜管"
-        return "钢管"
-    if any(k in part_name_lower or k in filename_lower for k in SHAFT_KEYWORDS):
-        if not any(k in part_name_lower or k in filename_lower for k in SHAFT_EXCLUDE_KEYWORDS):
-            return "圆钢"
-
-    # 扫描图纸扁平化文本中的关键字
-    for txt in data.flattened_texts:
-        for ptype, keywords in PROFILE_TYPE_MAP:
-            if any(kw in txt for kw in keywords):
-                return ptype
-
-    # 符号兜底判定
-    for txt in data.flattened_texts:
-        if '∠' in txt:
-            return "角钢"
-        if '[' in txt:
-            return "槽钢"
-        if any(s in txt for s in ('∮', 'ф', 'Ф', '%%c', 'ø', 'Ø', 'φ', 'Φ', '∅')):
-            return "圆管" if any(x in txt for x in ('x', '*', '×')) else "圆钢"
-
-    return ""
+    if "不等边角钢" in data.part_name or "不等边角钢" in data.filename_lower:
+        return "不等边角钢"
+    return classify_part_type(data, 0.0)
 
 
 def classify_part_type(data, thickness_val: float) -> str:
     """
-    智能判定零件大类是板材还是具体的型材名称。
+    智能判定零件大类是钢板/细化板材还是具体的型材名称。
     """
-    # [中文功能描述]
-    # 1. 轴类、套类直接判定为型材，并返回具体的 profile_type。
-    # 2. 词尾主语判定，若以板/垫/座等结尾，归为板材。
-    # 3. 利用 PROFILE_KEYWORDS 和 PLATE_KEYWORDS 词库匹配。
-    # 4. 根据长宽比和厚度兜底返回结果。
-    part_name = data.part_name
-    part_name_lower = part_name.lower()
-    filename_lower = data.filename_lower
+    # Phase 1: 静态规则匹配
+    item = {
+        "spec": data.part_name,
+        "material": data.material_and_spec,
+        "remark": ""
+    }
+    matched_material = material_info.get_material(item, material_info.MATERIAL_RULES_CONFIG)
+    if matched_material:
+        if matched_material == "钢管":
+            return "圆管"
+        return matched_material
 
-    # 特殊判定：轴类、套类
-    if any(k in part_name_lower or k in filename_lower for k in SLEEVE_KEYWORDS):
-        ptype = get_profile_type(data)
-        return ptype if ptype else "钢管"
-    if any(k in part_name_lower or k in filename_lower for k in SHAFT_KEYWORDS):
-        if not any(k in part_name_lower or k in filename_lower for k in SHAFT_EXCLUDE_KEYWORDS):
-            ptype = get_profile_type(data)
-            return ptype if ptype else "圆钢"
-
-    # 0. 特殊判定：含"套"且有直径信息 -> 型材
-    if any(k in part_name for k in SLEEVE_KEYWORDS) and data.has_diameter_info:
-        ptype = get_profile_type(data)
-        return ptype if ptype else "型材"
-
-    # 1. 词尾主语判定
-    if PLATE_SUFFIX_PATTERN.search(part_name_lower) or \
-       PLATE_SUFFIX_PATTERN.search(filename_lower):
-        return "板材"
-
-    # 2. 强关键字匹配
-    for kw in PROFILE_KEYWORDS:
-        if kw in part_name_lower or kw in filename_lower:
-            if kw == "轴" and any(k in part_name_lower or k in filename_lower for k in SHAFT_EXCLUDE_KEYWORDS):
-                continue
-            ptype = get_profile_type(data)
-            return ptype if ptype else "型材"
-    for kw in PLATE_KEYWORDS:
-        if kw in part_name_lower or kw in filename_lower:
-            return "板材"
-
-    # 3. 规格文本标注匹配
+    # Phase 2: 几何与符号判定
+    # 1. 角钢
     for txt in data.flattened_texts:
-        if not txt:
-            continue
-        if SPEC_PATTERN_THREE_DIM.search(txt) or SPEC_PATTERN_ANGLE.search(txt) or SPEC_PATTERN_CHANNEL.search(txt) or SPEC_PATTERN_LENGTH.search(txt):
-            ptype = get_profile_type(data)
-            return ptype if ptype else "型材"
-        if SPEC_PATTERN_PIPE.search(txt) and ("x" in txt or "*" in txt or "×" in txt):
-            ptype = get_profile_type(data)
-            return ptype if ptype else "型材"
+        if '∠' in txt or ANGLE_RE.search(txt):
+            return "角钢"
+            
+    # 2. 槽钢
+    for txt in data.flattened_texts:
+        if '[' in txt or CHANNEL_RE.search(txt):
+            return "槽钢"
+            
+    # 3. H钢
+    for txt in data.flattened_texts:
+        if H_RE.search(txt):
+            return "H钢"
+            
+    # 4. 工字钢
+    for txt in data.flattened_texts:
+        if I_RE.search(txt):
+            return "工字钢"
+            
+    # 5. 圆管
+    for txt in data.flattened_texts:
+        has_dia = any(s in txt for s in ('∮', 'ф', 'Ф', '%%c', 'ø', 'Ø', 'φ', 'Φ', '∅'))
+        if has_dia and any(m in txt for m in ('x', '*', '×')):
+            return "圆管"
+            
+    # 6. 圆钢
+    for txt in data.flattened_texts:
+        has_dia = any(s in txt for s in ('∮', 'ф', 'Ф', '%%c', 'ø', 'Ø', 'φ', 'Φ', '∅'))
+        if has_dia and not any(m in txt for m in ('x', '*', '×')):
+            return "圆钢"
 
-    # 4. 兜底
-    if thickness_val > 0.0:
-        return "板材"
-    return "板材"
+    # 默认兜底
+    return ""
 
 
 def _point_to_segment_dist(p: tuple[float, float], s1: tuple[float, float], s2: tuple[float, float]) -> float:
@@ -382,11 +357,11 @@ def _has_numeric_or_diameter_dimensions(data, comp, tol=15.0) -> bool:
     dims = get_dimensions_on_component(data, comp, tol=tol)
     for d in dims:
         d_clean = d.strip()
-        # 1. 检查是否为纯数字标注
-        if re.match(r'^(\d+(?:\.\d+)?)$', d_clean):
+        # 1. 检查是否为纯数字或带公差的数字标注
+        if re.match(r'^(\d+(?:\.\d+)?)$', d_clean) or re.match(r'^\s*(\d+(?:\.\d+)?)\s*(?:%%[pP]|±|[+-]\s*\d)', d_clean):
             return True
-        # 2. 检查是否包含直径符号 '∮' 或 '直径' 或 'diameter' 等
-        if '∮' in d_clean or '直径' in d_clean or 'diameter' in d_clean:
+        # 2. 检查是否包含直径符号 'φ'、'∮' 或其他直径关键字描述
+        if any(sym in d_clean for sym in ('φ', '∮', '直径', 'diameter')):
             return True
     return False
 
@@ -485,7 +460,7 @@ def extract_dimensions_normal(data, max_comp: dict | None, is_profile: bool) -> 
     for meas, clean_text, _, dp2, dp3, angle in data.dimension_data:
         clean_text_strip = clean_text.strip()
         # 排除直径标注以防止污染长度和宽度计算
-        if any(sym in clean_text_strip for sym in ('∮', '直径', 'diameter')):
+        if any(sym in clean_text_strip for sym in ('φ', '∮', '直径', 'diameter')):
             continue
         pure_num_match = re.match(r'^(\d+(?:\.\d+)?)$', clean_text_strip)
         if pure_num_match:
@@ -503,7 +478,7 @@ def extract_dimensions_normal(data, max_comp: dict | None, is_profile: bool) -> 
         for meas, clean_text, _, dp2, dp3, angle in data.dimension_data:
             clean_text_strip = clean_text.strip()
             # 排除直径标注以防止污染长度 and 宽度计算
-            if any(sym in clean_text_strip for sym in ('∮', '直径', 'diameter')):
+            if any(sym in clean_text_strip for sym in ('φ', '∮', '直径', 'diameter')):
                 continue
             # 匹配数字开头且带有公差修饰符的标注（如 29%%P0.05, 29±0.05, 29+0.1, 29-0.2 等）
             tol_match = re.match(r'^\s*(\d+(?:\.\d+)?)\s*(?:%%[pP]|±|[+-]\s*\d)', clean_text_strip)
@@ -562,7 +537,7 @@ def analyze_dimensions(data, thickness_val: float) -> tuple[float, float, int, f
     
     # 判断是否为型材零件（对于型材，若有图面尺寸标注则强行使用标注尺寸，无需通过包围盒修正）
     part_type = classify_part_type(data, thickness_val)
-    is_profile = part_type not in ("板材", "外购", "结合件")
+    is_profile = part_type not in PLATE_TYPES and part_type not in ("外购件", "组合件")
 
     if not entities:
         # 兜底：物理图元为空，调用正常尺寸计算函数（由于物理图元为空，max_comp为None）
@@ -622,12 +597,6 @@ def get_profile_specification(data, length: float, thickness: float) -> str:
     """
     组装型材规格说明字符串。
     """
-    def fmt_num(v: float) -> str:
-        """
-        格式化浮点数为字符串，如果是整数则去除小数点，否则保留两位有效小数并去除末尾多余的零。
-        """
-        return str(int(v)) if v.is_integer() else f"{v:.2f}".rstrip('0').rstrip('.')
-
     def parse_dimensions(text: str) -> list[float]:
         """
         从规格/标注文本中提取以 x/×/* 连接的分段尺寸数值列表（如 100x50x5 提取为 [100.0, 50.0, 5.0]）。
@@ -643,10 +612,10 @@ def get_profile_specification(data, length: float, thickness: float) -> str:
 
     def parse_diameter(text: str) -> float:
         """
-        从文本中匹配并提取圆弧/圆形直径数值（支持 %%c, ∮, ф, ø, 直径等前缀符号）。
+        从文本中匹配并提取圆弧/圆形直径数值（支持 %%c, φ, ∮, ф, ø, 直径等前缀符号）。
         """
-        n = DIAMETER_REPLACE_RE.sub('∮', text.lower())
-        m = re.search(r'∮\s*(\d+(?:\.\d+)?)', n)
+        n = DIAMETER_REPLACE_RE.sub('φ', text.lower())
+        m = re.search(r'φ\s*(\d+(?:\.\d+)?)', n)
         if m:
             return float(m.group(1))
         m = re.search(r'直径\s*(\d+(?:\.\d+)?)', n)
@@ -681,33 +650,33 @@ def get_profile_specification(data, length: float, thickness: float) -> str:
 
     elif profile_type in ("圆管", "铜管", "钢管"):
         for txt in texts:
-            n = DIAMETER_REPLACE_RE.sub('∮', txt.lower().replace('×', 'x').replace('*', 'x'))
-            m1 = re.search(r'∮\s*([0-9]+(?:\.[0-9]+)?)\s*x\s*([0-9]+(?:\.[0-9]+)?)', n)
-            m2 = re.search(r'([0-9]+(?:\.[0-9]+)?)\s*x\s*∮\s*([0-9]+(?:\.[0-9]+)?)', n)
+            n = DIAMETER_REPLACE_RE.sub('φ', txt.lower().replace('×', 'x').replace('*', 'x'))
+            m1 = re.search(r'φ\s*([0-9]+(?:\.[0-9]+)?)\s*x\s*([0-9]+(?:\.[0-9]+)?)', n)
+            m2 = re.search(r'([0-9]+(?:\.[0-9]+)?)\s*x\s*φ\s*([0-9]+(?:\.[0-9]+)?)', n)
             if m1:
-                res = f"∮{fmt_num(float(m1.group(1)))}x{fmt_num(float(m1.group(2)))}，L={L}"
+                res = f"φ{fmt_num(float(m1.group(1)))}x{fmt_num(float(m1.group(2)))}，L={L}"
                 break
             elif m2:
-                res = f"∮{fmt_num(float(m2.group(2)))}x{fmt_num(float(m2.group(1)))}，L={L}"
+                res = f"φ{fmt_num(float(m2.group(2)))}x{fmt_num(float(m2.group(1)))}，L={L}"
                 break
         if not res:
             for txt in texts:
                 dims = parse_dimensions(txt)
                 if len(dims) == 2:
-                    res = f"∮{fmt_num(max(dims))}x{fmt_num(min(dims))}，L={L}"
+                    res = f"φ{fmt_num(max(dims))}x{fmt_num(min(dims))}，L={L}"
                     break
         if not res:
             for txt in texts:
                 d = parse_diameter(txt)
                 if d > 0:
-                    res = f"∮{fmt_num(d)}，L={L}"
+                    res = f"φ{fmt_num(d)}，L={L}"
                     break
 
     elif profile_type == "圆钢":
         for txt in texts:
             d = parse_diameter(txt)
             if d > 0:
-                res = f"∮{fmt_num(d)}，L={L}"
+                res = f"φ{fmt_num(d)}，L={L}"
                 break
 
     elif profile_type == "方管":
@@ -797,8 +766,7 @@ def get_profile_specification(data, length: float, thickness: float) -> str:
                 numeric_vals = get_numeric_dimensions_on_component(data, min_comp, tol=15.0)
                 if numeric_vals:
                     numeric_vals.sort(reverse=True)
-                    fmt_num_fn = lambda v: str(int(v)) if v.is_integer() else f"{v:.2f}".rstrip('0').rstrip('.')
-                    model_str = "x".join([fmt_num_fn(v) for v in numeric_vals])
+                    model_str = "x".join([fmt_num(v) for v in numeric_vals])
                     res = f"{model_str}，L={L}"
                     print(f"  [型材自动提取型号] 针对 {profile_type or '目标型材'} 提取到的最小面积图形型号为: {res}")
 
@@ -831,12 +799,12 @@ def calculate_diameter(data) -> float:
     计算直径：获取图中所有的标注，找到带有φ符号的所有标注，取最大的那个值，为直径。
     """
     dia_vals = []
-    # ezdxf 把 %%c, φ 等符号在 clean_text 中统一规范化为了 '∮'
+    # ezdxf 把 %%c, φ 等符号在 clean_text 中统一规范化为了 'φ'
     for meas, clean_text, dimtype, _, _, _ in data.dimension_data:
-        # 找到带有 φ 符号（在 clean_text 中表现为 '∮'，或者是直径标注类型）的标注
-        if '∮' in clean_text or (dimtype & 7) == 3:
-            # 优先提取紧跟在 ∮ 之后的数字
-            m = re.search(r'∮\s*(\d+(?:\.\d+)?)', clean_text)
+        # 找到带有 φ 符号（在 clean_text 中表现为 'φ' 或 '∮'，或者是直径标注类型）的标注
+        if 'φ' in clean_text or '∮' in clean_text or (dimtype & 7) == 3:
+            # 优先提取紧跟在 φ/∮ 之后的数字
+            m = re.search(r'[φ∮]\s*(\d+(?:\.\d+)?)', clean_text)
             if m:
                 val = float(m.group(1))
             else:
@@ -902,12 +870,12 @@ def get_part_name(data) -> str:
 
 def get_material_type(data, initial_thickness: float) -> str:
     """
-    获取材料类型 (例如 "板材", "外购", "结合件", "圆钢", "钢管", "角钢" 等)。
+    获取材料类型 (例如 "钢板", "外购件", "组合件", "圆钢", "圆管", "角钢" 等)。
     """
     if check_if_purchased(data):
-        return "外购"
-    if classify_assembly_or_part(data) == "结合件":
-        return "结合件"
+        return "外购件"
+    if classify_assembly_or_part(data) == "组合件":
+        return "组合件"
     return classify_part_type(data, initial_thickness)
 
 
@@ -936,15 +904,21 @@ def get_shape_count(data) -> int:
     return shapes_count
 
 
+def get_diameter(data) -> float:
+    """
+    获取零件的直径 (带直径标志的值最大者)。
+    """
+    return clean_num_type(calculate_diameter(data))
+
+
 def get_specification(data, material_type: str, length: float, initial_thickness: float) -> str:
     """
     获取规格/型号字符串描述。
     """
-    if material_type in ("外购", "结合件", "板材"):
+    if material_type in ("外购件", "组合件") or material_type in PLATE_TYPES:
         return "-"
 
-    def fmt_num(v: float) -> str:
-        return str(int(v)) if v.is_integer() else f"{v:.2f}".rstrip('0').rstrip('.')
+    pass
 
     # 1. 针对钢管、铜管、圆管的规格型号更新
     part_name_lower = data.part_name.lower()
@@ -1074,8 +1048,8 @@ def calculate_pipe_thickness_fallback_and_max_dia(data) -> tuple[float, float]:
         diameters = set()
         for d in dims:
             d_lower = d.lower()
-            if '∮' in d_lower or '直径' in d_lower or 'diameter' in d_lower:
-                m = re.search(r'(?:∮|直径|diameter)\s*(\d+(?:\.\d+)?)', d_lower)
+            if 'φ' in d_lower or '∮' in d_lower or '直径' in d_lower or 'diameter' in d_lower:
+                m = re.search(r'(?:φ|∮|直径|diameter)\s*(\d+(?:\.\d+)?)', d_lower)
                 if m:
                     val = float(m.group(1))
                     if val > 0.0:
@@ -1088,7 +1062,7 @@ def calculate_pipe_thickness_fallback_and_max_dia(data) -> tuple[float, float]:
                             diameters.add(val)
         if len(diameters) >= 2:
             d_list = sorted(list(diameters), reverse=True)
-            return abs(d_list[0] - d_list[1]), d_list[0]
+            return abs(d_list[0] - d_list[1]) / 2.0, d_list[0]
     return 0.0, 0.0
 
 
@@ -1103,22 +1077,26 @@ def calculate_pipe_thickness_fallback(data) -> float:
 def get_thickness(data, material_type: str, spec_str: str) -> float:
     """
     获取零件的最终厚度。
+    按照以下优先级：
+    1、先提取规格（spec_str）
+    2、提取图纸文本中的显式厚度标志（如 δ5）
+    3、当有壁厚几何特征时，提取几何特征
     """
-    if material_type == "圆钢" or material_type in ("外购", "结合件"):
+    if material_type == "圆钢" or material_type in ("外购件", "组合件"):
         return 0
 
-    # 1. 优先获取初始图纸设计厚度 (δ 或 t)
-    thickness = extract_thickness(data)
+    # 1. 先提取规格中的厚度
+    extracted_thickness = extract_thickness_from_spec(spec_str)
+    if extracted_thickness > 0.0:
+        return clean_num_type(extracted_thickness)
 
-    # 2. 如果是板材
-    if material_type == "板材":
-        if thickness == 0.0:
-            _, _, _, fallback_thickness = _analyze_dimensions_cached(data, 0.0)
-            if fallback_thickness > 0.0:
-                thickness = fallback_thickness
+    # 2. 提取图纸文本中的显式厚度标志（如 δ5）
+    thickness = extract_thickness(data)
+    if thickness > 0.0:
         return clean_num_type(thickness)
 
-    # 3. 如果是其他型材中的管套类 (铜管、钢管、圆管等)
+    # 3. 当有壁厚几何特征时，提取几何特征
+    # 判断是否为管套类 (铜管、钢管、圆管等)
     part_name_lower = data.part_name.lower()
     filename_lower = data.filename_lower
     is_pipe_or_sleeve = (
@@ -1127,18 +1105,12 @@ def get_thickness(data, material_type: str, spec_str: str) -> float:
     )
 
     if is_pipe_or_sleeve:
-        extracted_thickness = extract_thickness_from_spec(spec_str)
-        if extracted_thickness > 0.0:
-            return clean_num_type(extracted_thickness)
+        # 管套几何特征：计算壁厚
+        geom_thickness = calculate_pipe_thickness_fallback(data)
+        if geom_thickness > 0.0:
+            return clean_num_type(geom_thickness)
 
-        # 遍历有效闭合图形，寻找标注中恰好含有两个不同直径标注的图形，将其直径差绝对值作为最终厚度
-        return clean_num_type(calculate_pipe_thickness_fallback(data))
-
-    # 4. 如果是其他普通型材，依然沿用原有的几何 Fallback 厚度规则
-    extracted_thickness = extract_thickness_from_spec(spec_str)
-    if extracted_thickness > 0.0:
-        return clean_num_type(extracted_thickness)
-
+    # 普通型材或板材的最小面积图形厚度几何特征
     _, _, _, fallback_thickness = _analyze_dimensions_cached(data, 0.0)
     if fallback_thickness > 0.0:
         return clean_num_type(fallback_thickness)

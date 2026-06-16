@@ -12,6 +12,8 @@ import traceback
 import ezdxf
 from ezdxf.addons import odafc
 from typing import Optional
+import material_info
+from model_info import unify_diameter_symbol, unify_thickness_symbol, extract_dimensions_from_spec, step5_extract_dimensions
 
 # 标准BOM字段(8列基础模板)
 bom_keys = [
@@ -59,26 +61,7 @@ def _replace_hex(match: re.Match) -> str:
         return match.group(0)
 
 
-def unify_diameter_symbol(text: str, target: str = "φ") -> str:
-    """
-    将各种不同的直径符号变体统一替换为同一个直径符号。
-    支持替换的符号包括：%%c, %%C, ∮, ф, Ф, ø, Ø, ∅, φ, Φ。
-    """
-    if not text:
-        return ""
-    pattern = re.compile(r'%%[cC]|∮|ф|Ф|ø|Ø|φ|Φ|∅')
-    return pattern.sub(target, text)
 
-
-def unify_thickness_symbol(text: str, target: str = "δ") -> str:
-    """
-    将各种不同的厚度符号变体统一替换为同一个厚度符号。
-    支持替换的符号包括：δ, t, T。
-    """
-    if not text:
-        return ""
-    pattern = re.compile(r'[δtT]')
-    return pattern.sub(target, text)
 
 
 def _clean_text(text: str) -> str:
@@ -214,6 +197,25 @@ def get_standard_dict(item: dict) -> dict:
     standard_dict["all_parent_codes"] = get_all_parent_codes(standard_dict["code"])
     standard_dict["x"] = item["attribs"].get("x", "")
     standard_dict["y"] = item["attribs"].get("y", "")
+    
+    # 若单重为空，通过总重除以数量计算得出单重
+    um_str = standard_dict.get("unit_mass", "").strip()
+    if not um_str or um_str in ("-", "None", "null"):
+        tm_str = standard_dict.get("total_mass", "").strip()
+        cnt_str = standard_dict.get("count", "").strip()
+        if tm_str and cnt_str:
+            try:
+                tm = float(tm_str)
+                cnt = float(cnt_str)
+                if cnt > 0:
+                    val = tm / cnt
+                    if val.is_integer():
+                        standard_dict["unit_mass"] = str(int(val))
+                    else:
+                        standard_dict["unit_mass"] = f"{val:.3f}".rstrip('0').rstrip('.')
+            except ValueError:
+                pass
+                
     return standard_dict
 
 
@@ -221,138 +223,10 @@ def get_material_name(item: dict) -> str:
     """
     根据规则获取单条记录的材料名称：
     """
-    spec = item.get("spec", "") or ""
-    material = item.get("material", "") or ""
-    remark = item.get("remark", "") or ""
-    
-    # 1. 备注判定
-    if "购" in remark:
-        return "外购件"
-        
-    # 2. 名称特征判定
-    if any(k in spec for k in ["焊", "组", "结", "装", "部", "合"]):
-        return "组合件"
-    if "方钢" in spec:
-        return "方钢"
-    if any(k in spec for k in ["方管", "方通"]):
-        return "方管"
-    if "矩" in spec:
-        return "矩管"
-    if "角" in spec:
-        return "角钢"
-    if "槽" in spec:
-        return "槽钢"
-    if "扁" in spec:
-        return "扁钢"
-    if "工" in spec:
-        return "工字钢"
-    if any(k in spec for k in ["套", "管"]):
-        if "铜" in material or "铜" in spec:
-            return "铜管"
-        else:
-            return "圆管"
-    if any(k in spec for k in ["圆", "轴", "销", "柱"]):
-        return "圆钢"
-    if any(k in spec for k in ["板", "垫", "片", "盖", "座"]):
-        return "钢板"
-        
-    return "未知"
+    return material_info.get_material(item, material_info.MATERIAL_RULES_CONFIG)
 
 
-def extract_dimensions_from_spec(item: dict) -> None:
-    """
-    从规格中按顺序提取长、宽、厚、直径、型号、长度并写入 item 中。
-    """
-    result = {
-        "long_side": None,
-        "short_side": None,
-        "thickness": None,
-        "diameter": None,
-        "model": None,
-        "length": None
-    }
-    
-    # 编译 regex 模式，无首尾锚定，使用捕获组获取所有数字，支持大小写 X
-    re_3d = re.compile(r"(\d+(?:\.\d+)?)[xX*×](\d+(?:\.\d+)?)[xX*×](\d+(?:\.\d+)?)")
-    re_phi2 = re.compile(r"φ(\d+(?:\.\d+)?)[xX*×](\d+(?:\.\d+)?)")
-    re_2d = re.compile(r"(\d+(?:\.\d+)?)[xX*×](\d+(?:\.\d+)?)")
-    re_phi1 = re.compile(r"φ(\d+(?:\.\d+)?)")
-    re_md1 = re.compile(r"(\d+(?:\.\d+)?)#")
-    re_md2 = re.compile(r"#(\d+(?:\.\d+)?)")
-    re_len = re.compile(r"[Ll]\s*=\s*(\d+(?:\.\d+)?)")
-    re_thick = re.compile(r"δ\s*=?\s*(\d+(?:\.\d+)?)")
 
-    spec = item.get("spec", "") or ""
-    if not spec:
-        item.update(result)
-        return
-
-    # 统一直径符号为 φ，统一厚度符号为 δ
-    spec_clean = unify_diameter_symbol(spec, "φ")
-    spec_clean = unify_thickness_symbol(spec_clean, "δ")
-    
-    # 按照定义的顺序进行搜索匹配，匹配到就处理并从 spec 字符串中删除被匹配的部分
-    
-    # 3D 尺寸
-    m = re_3d.search(spec_clean)
-    if m:
-        num_strs = m.groups()
-        parsed = [(float(x), x) for x in num_strs]
-        parsed.sort(key=lambda x: x[0], reverse=True)
-        result["long_side"] = parsed[0][1]
-        result["short_side"] = parsed[1][1]
-        result["thickness"] = parsed[2][1]
-        spec_clean = spec_clean[:m.start()] + spec_clean[m.end():]
-        
-    # Phi2 直径 x 厚度
-    m = re_phi2.search(spec_clean)
-    if m:
-        result["diameter"] = m.group(1)
-        result["thickness"] = m.group(2)
-        spec_clean = spec_clean[:m.start()] + spec_clean[m.end():]
-        
-    # 2D 尺寸
-    m = re_2d.search(spec_clean)
-    if m:
-        num_strs = m.groups()
-        parsed = [(float(x), x) for x in num_strs]
-        parsed.sort(key=lambda x: x[0], reverse=True)
-        result["long_side"] = parsed[0][1]
-        result["thickness"] = parsed[1][1]
-        spec_clean = spec_clean[:m.start()] + spec_clean[m.end():]
-        
-    # Phi1 直径
-    m = re_phi1.search(spec_clean)
-    if m:
-        result["diameter"] = m.group(1)
-        spec_clean = spec_clean[:m.start()] + spec_clean[m.end():]
-        
-    # Model1 (数字#)
-    m = re_md1.search(spec_clean)
-    if m:
-        result["model"] = m.group(0)
-        spec_clean = spec_clean[:m.start()] + spec_clean[m.end():]
-        
-    # Model2 (#数字)
-    m = re_md2.search(spec_clean)
-    if m:
-        result["model"] = m.group(0)
-        spec_clean = spec_clean[:m.start()] + spec_clean[m.end():]
-        
-    # Length (L=长度)
-    m = re_len.search(spec_clean)
-    if m:
-        result["length"] = m.group(1)
-        spec_clean = spec_clean[:m.start()] + spec_clean[m.end():]
-        
-    # Thickness (δ/t)
-    m = re_thick.search(spec_clean)
-    if m:
-        if result["thickness"] is None:
-            result["thickness"] = m.group(1)
-        spec_clean = spec_clean[:m.start()] + spec_clean[m.end():]
-
-    item.update(result)
 
 
 def merge_by_code(standard_list: list[dict]) -> list[dict]:
@@ -483,14 +357,7 @@ def step4_classify_materials(standard_list: list[dict]) -> None:
         item["true_material"] = get_material_name(item)
 
 
-def step5_extract_dimensions(standard_list: list[dict]) -> None:
-    """
-    步骤五：规格尺寸精准拆分
-    功能描述：遍历标准化列表中的所有零件，从其 spec 字段中通过大规则优先、切除匹配的方法，精细拆分出零件对应的长、宽、厚、直径、型号、长度等属性。
-    """
-    print("[步骤五] 正在从规格型号中智能剥离各维度具体数值（diameter, thickness, length, etc.）...")
-    for item in standard_list:
-        extract_dimensions_from_spec(item)
+
 
 
 def step6_merge_items_by_code(standard_list: list[dict]) -> list[dict]:
@@ -552,11 +419,74 @@ def get_standard_list(data: dict) -> list[dict]:
     return standard_list
 
 
+def save_result_to_excel(dedup_list: list[dict], output_excel_path: str):
+    """
+    将合并去重后的 BOM 项列表保存到 Excel 文件中。
+    """
+    import pandas as pd
+    
+    # 建立字段映射
+    field_mapping = {
+        "seq": "序号",
+        "code": "物料编码",
+        "spec": "物料名称/规格",
+        "count": "单数",
+        "true_count": "总数",
+        "material": "材料",
+        "true_material": "材质分类",
+        "unit_mass": "单重",
+        "total_mass": "总重",
+        "remark": "备注",
+        "long_side": "长(mm)",
+        "short_side": "宽(mm)",
+        "thickness": "厚度(mm)",
+        "diameter": "直径(mm)",
+        "model": "型号",
+        "length": "长度(mm)"
+    }
+    
+    # 构造要输出的列表数据
+    export_data = []
+    for item in dedup_list:
+        # 过滤掉材质分类为组合件和外购件的记录
+        true_mat = item.get("true_material", "")
+        if true_mat in ("组合件", "外购件"):
+            continue
+            
+        row = {}
+        for eng_key, chn_col in field_mapping.items():
+            row[chn_col] = item.get(eng_key, "")
+        export_data.append(row)
+        
+    if not export_data:
+        # 如果过滤后没有任何数据，构造一个空DataFrame以避免 pandas 报错
+        df = pd.DataFrame(columns=list(field_mapping.values()))
+    else:
+        df = pd.DataFrame(export_data)
+        # 保持列序为映射定义的顺序
+        df = df[list(field_mapping.values())]
+        
+    df.to_excel(output_excel_path, index=False)
+    print(f"\n[BOM Excel 导出成功] 结果已保存至: {output_excel_path}")
+
+
 # ==========================================
 # 执行主入口
 # ==========================================
 if __name__ == "__main__":
-    dwg_file = r"明细表.dwg"   # 替换为实际 DWG 文件路径
+    import sys
+    # 强制标准输出与错误输出使用 UTF-8 编码，防止 Windows 终端下中文乱码
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
+        
+    dwg_file = r"C:\Users\panzheng\Desktop\check_cad\明细表.dwg"
+    if len(sys.argv) > 1:
+        dwg_file = sys.argv[1]
+        
+    output_excel = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(dwg_file), "spec_info_result.xlsx")
+    
     if os.path.exists(dwg_file):
         # 执行完整的 6 步提取和合并管道：
         # 步骤 1 & 步骤 2 发生在 extract_drawing_data_and_structure
@@ -571,5 +501,9 @@ if __name__ == "__main__":
             print("\n=== [验证输出] 无图备注对应的零件尺寸字段 ===")
             for i in dedup_list:
                 print(i)
-                # if "无图" in (i.get("remark") or ""):                    
-                #     print(f"规格: {i['spec']:<20} | 长: {str(i['long_side']):<5} | 宽: {str(i['short_side']):<5} | 厚: {str(i['thickness']):<5} | 直径: {str(i['diameter']):<5} | 型号: {str(i['model']):<5} | 长度: {str(i['length']):<5}")
+                break
+            
+            # 导出到 Excel
+            save_result_to_excel(dedup_list, output_excel)
+    else:
+        print(f"错误：明细表 DWG 文件不存在：{dwg_file}")

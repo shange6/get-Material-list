@@ -66,8 +66,8 @@ def _clean_text(raw_text: str) -> str:
     # 剥离 CAD 各种内联格式编码（如 \\fSimSun; \\C3; 等）
     clean = CAD_INLINE_FORMAT_RE.sub('', raw_text)
     clean = clean.replace('{', '').replace('}', '').replace(r'\P', ' ').replace('\n', ' ').strip()
-    # 将常见的各种直径符号变体统一规范化为 '∮'
-    clean = DIAMETER_REPLACE_RE.sub('∮', clean)
+    # 将常见的各种直径符号变体统一规范化为 'φ'
+    clean = DIAMETER_REPLACE_RE.sub('φ', clean)
     return clean.strip()
 
 
@@ -164,8 +164,8 @@ def get_correct_dimension_data(entity, doc) -> tuple[float, str]:
 
     # 如果是直径标注且文本中没有直径符号，自动加回直径符号
     if (dimtype & 7) == 3:
-        if '∮' not in clean_text:
-            clean_text = '∮' + clean_text
+        if 'φ' not in clean_text:
+            clean_text = 'φ' + clean_text
 
     return meas, clean_text
 
@@ -317,6 +317,7 @@ def extract_drawing_data(filepath: str) -> DrawingRawData:
     overall = bbox.extents(msp, cache=cache)
     ox1 = oy1 = ox2 = oy2 = 0.0
     ow = oh = 0.0
+    tol = 10.0
     if overall.has_data:
         ox1, oy1 = overall.extmin.x, overall.extmin.y
         ox2, oy2 = overall.extmax.x, overall.extmax.y
@@ -427,7 +428,6 @@ def extract_drawing_data(filepath: str) -> DrawingRawData:
             ex2, ey2 = ext.extmax.x, ext.extmax.y
             ew = ex2 - ex1
             eh = ey2 - ey1
-            tol = 10.0
 
             # 过滤占据图纸大部比例的外部粗边框线段
             if ow > 0 and oh > 0:
