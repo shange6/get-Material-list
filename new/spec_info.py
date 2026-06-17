@@ -422,10 +422,11 @@ def get_standard_list(data: dict) -> list[dict]:
 def save_result_to_excel(dedup_list: list[dict], output_excel_path: str):
     """
     将合并去重后的 BOM 项列表保存到 Excel 文件中。
+    厚度列已合并进型号列：若型号有内容则追加 δ+厚度，否则直接用厚度值填入。
     """
     import pandas as pd
     
-    # 建立字段映射
+    # 建立字段映射（去掉 thickness，保留其余字段）
     field_mapping = {
         "seq": "序号",
         "code": "物料编码",
@@ -439,7 +440,6 @@ def save_result_to_excel(dedup_list: list[dict], output_excel_path: str):
         "remark": "备注",
         "long_side": "长(mm)",
         "short_side": "宽(mm)",
-        "thickness": "厚度(mm)",
         "diameter": "直径(mm)",
         "model": "型号",
         "length": "长度(mm)"
@@ -452,10 +452,20 @@ def save_result_to_excel(dedup_list: list[dict], output_excel_path: str):
         true_mat = item.get("true_material", "")
         if true_mat in ("组合件", "外购件"):
             continue
-            
+
         row = {}
         for eng_key, chn_col in field_mapping.items():
             row[chn_col] = item.get(eng_key, "")
+
+        # 将厚度合并进型号列：原型号有内容 → 追加 δ+厚度；无内容 → 直接用厚度
+        thickness_val = str(item.get("thickness", "") or "").strip()
+        if thickness_val:
+            existing_model = str(row.get("型号", "") or "").strip()
+            if existing_model:
+                row["型号"] = existing_model + "δ" + thickness_val
+            else:
+                row["型号"] = thickness_val
+
         export_data.append(row)
         
     if not export_data:
