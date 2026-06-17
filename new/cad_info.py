@@ -58,13 +58,13 @@ def process_dwgs_generator(directory: str, filter_name: str = None, limit: int =
             part_type = cad_analyzer.get_material_type(data, initial_thickness)
             if part_type == "外购件":
                 print(f"  [外购记录] 文件 {filename} 是外购件。", file=sys.stderr)
-                yield (str(row_idx), filename, part_name, "外购件", "-", "-", "-", "-", "-", weight_val, "-", "外购件")
+                yield (str(row_idx), filename, part_name, "外购件", "-", "-", "-", "-", weight_val, "-", "外购件")
                 row_idx += 1
                 continue
 
             if part_type == "组合件":
                 print(f"  [结合件记录] 文件 {filename} 是结合件。", file=sys.stderr)
-                yield (str(row_idx), filename, part_name, "组合件", "-", "-", "-", "-", "-", weight_val, "-", "组合件")
+                yield (str(row_idx), filename, part_name, "组合件", "-", "-", "-", "-", weight_val, "-", "组合件")
                 row_idx += 1
                 continue
 
@@ -96,24 +96,32 @@ def process_dwgs_generator(directory: str, filter_name: str = None, limit: int =
                     status_str = "计算厚度"
                     print(f"  [厚度计算] 使用最小图形标注值作为厚度: {thickness}", file=sys.stderr)
 
+                # 板材：规格型号本身就是厚度数字，无需再追加
                 thickness_str = str(thickness) if thickness > 0.0 else "未标明"
+                final_model = model if model else thickness_str
                 length_str = str(length)
                 width_str = str(width)
             else:  # 型材
-                if part_type == "圆钢":
-                    thickness_str = "-"
+                if part_type in ("圆钢", "方钢"):
+                    # 圆钢/方钢无厚度概念，规格型号不追加
+                    final_model = model
                 else:
                     extracted_thickness = cad_analyzer.extract_thickness_from_spec(model)
                     if initial_thickness == 0.0 and extracted_thickness <= 0.0 and thickness > 0.0:
                         status_str = "计算厚度"
                         print(f"  [厚度计算] 型材使用最小图形标注值作为厚度: {thickness}", file=sys.stderr)
-                    thickness_str = str(thickness) if thickness > 0.0 else "-"
+                    thickness_str = str(thickness) if thickness > 0.0 else ""
+                    # 将厚度追加到规格型号末尾（若原型号已有内容则直接追加，否则单独用厚度）
+                    if thickness_str:
+                        final_model = model + "δ" + thickness_str if model else thickness_str
+                    else:
+                        final_model = model
 
                 length_str = str(length)
                 width_str = "-"
 
             yield (str(row_idx), filename, part_name, part_type,
-                   model, thickness_str, diameter_str, length_str, width_str, weight_val, str(shapes_count), status_str)
+                   final_model, diameter_str, length_str, width_str, weight_val, str(shapes_count), status_str)
             row_idx += 1
 
         except Exception as e:
@@ -137,7 +145,6 @@ def save_result_to_excel(directory: str, output_excel_path: str, filter_name: st
         "零件名称",
         "材质分类",
         "规格型号",
-        "计算厚度",
         "最大直径",
         "长(mm)",
         "宽(mm)",
@@ -161,7 +168,6 @@ def print_result_json(directory: str, filter_name: str = None, limit: int = None
         "spec",
         "true_material",
         "model",
-        "thickness",
         "diameter",
         "long_side",
         "short_side",
@@ -206,7 +212,6 @@ if __name__ == "__main__":
             "spec",
             "true_material",
             "model",
-            "thickness",
             "diameter",
             "long_side",
             "short_side",
@@ -225,7 +230,6 @@ if __name__ == "__main__":
             "零件名称",
             "材质分类",
             "规格型号",
-            "计算厚度",
             "最大直径",
             "长(mm)",
             "宽(mm)",

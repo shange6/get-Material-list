@@ -542,14 +542,12 @@ def analyze_dimensions(data, thickness_val: float) -> tuple[float, float, int, f
     if not entities:
         # 兜底：物理图元为空，调用正常尺寸计算函数（由于物理图元为空，max_comp为None）
         length, width = extract_dimensions_normal(data, max_comp=None, is_profile=is_profile)
-        print(f"  [图形数为0兜底] 物理图元为空，调用正常尺寸计算函数: 长度={length}, 宽度={width}")
         return length, width, 0, 0.0
 
     shapes_count, min_comp, active_components = get_shape_count_and_min_area_shape(entities, data=data)
     if shapes_count == 0:
         # 兜底：图形数为0，调用正常尺寸计算函数（由于图形数为0，max_comp为None）
         length, width = extract_dimensions_normal(data, max_comp=None, is_profile=is_profile)
-        print(f"  [图形数为0兜底] 图形数为0，调用正常尺寸计算函数: 长度={length}, 宽度={width}")
         return length, width, 0, 0.0
 
     # 5. Fallback 计算厚度提取与常用厚度拦截校验
@@ -593,14 +591,8 @@ def analyze_dimensions(data, thickness_val: float) -> tuple[float, float, int, f
     return clean_num_type(best_l), clean_num_type(best_w), shapes_count, clean_num_type(min_shape_thickness_fallback)
 
 
-def get_profile_specification(data, length: float, thickness: float) -> str:
-    """
-    组装型材规格说明字符串。
-    """
-    def parse_dimensions(text: str) -> list[float]:
-        """
-        从规格/标注文本中提取以 x/×/* 连接的分段尺寸数值列表（如 100x50x5 提取为 [100.0, 50.0, 5.0]）。
-        """
+
+    def parse_dimensions(text: str) -> list:
         n = text.lower().replace('×', 'x').replace('*', 'x')
         m3 = re.search(r'(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)', n)
         if m3:
@@ -914,9 +906,10 @@ def get_diameter(data) -> float:
 def get_specification(data, material_type: str, length: float, initial_thickness: float) -> str:
     """
     获取规格/型号字符串描述。
+    委托给 model_info.get_cad_model() 实现，延迟导入以避免循环依赖。
     """
-    if material_type in ("外购件", "组合件") or material_type in PLATE_TYPES:
-        return "-"
+    import model_info
+    return model_info.get_cad_model(data, material_type, length, initial_thickness)
 
     pass
 

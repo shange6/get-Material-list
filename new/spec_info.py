@@ -497,12 +497,6 @@ if __name__ == "__main__":
             # 步骤 6：编码去重与加总合并
             dedup_list = step6_merge_items_by_code(standard_list)
             
-            # 打印无图零件信息验证
-            print("\n=== [验证输出] 无图备注对应的零件尺寸字段 ===")
-            for i in dedup_list:
-                print(i)
-                break
-            
             # 导出到 Excel
             save_result_to_excel(dedup_list, output_excel)
     else:
