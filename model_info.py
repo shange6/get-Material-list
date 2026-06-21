@@ -105,17 +105,34 @@ def extract_dimensions_from_spec(item: dict) -> None:
         result["diameter"] = m.group(1)
         spec_clean = spec_clean[:m.start()] + spec_clean[m.end():]
 
-    # Model1 (数字#)
-    m = re_md1.search(spec_clean)
-    if m:
-        result["model"] = m.group(0)
-        spec_clean = spec_clean[:m.start()] + spec_clean[m.end():]
+    # Model1 (数字#) 或 槽钢特殊匹配
+    if item.get("true_material") == "槽钢":
+        from cad_config import CHANNEL_STEEL
+        sorted_keys = sorted(CHANNEL_STEEL.keys(), key=len, reverse=True)
+        matched_key = None
+        spec_clean_lower = spec_clean.lower()
+        spec_lower = spec.lower()
+        for key in sorted_keys:
+            key_lower = key.lower()
+            if (key_lower in spec_clean_lower) or (key_lower in spec_lower):
+                matched_key = key
+                idx = spec_clean_lower.find(key_lower)
+                if idx != -1:
+                    spec_clean = spec_clean[:idx] + spec_clean[idx + len(key_lower):]
+                break
+        if matched_key:
+            result["model"] = matched_key
+    else:
+        m = re_md1.search(spec_clean)
+        if m:
+            result["model"] = m.group(0)
+            spec_clean = spec_clean[:m.start()] + spec_clean[m.end():]
 
-    # Model2 (#数字)
-    m = re_md2.search(spec_clean)
-    if m:
-        result["model"] = m.group(0)
-        spec_clean = spec_clean[:m.start()] + spec_clean[m.end():]
+        # Model2 (#数字)
+        m = re_md2.search(spec_clean)
+        if m:
+            result["model"] = m.group(0)
+            spec_clean = spec_clean[:m.start()] + spec_clean[m.end():]
 
     # Length (L=长度)
     m = re_len.search(spec_clean)
@@ -480,18 +497,27 @@ def get_cad_model(data, material_type: str, length: float, thickness: float) -> 
     # --------------------------------------------------------------------------
     # 规则 7：槽钢/工字钢 → [型号#]（如 36#、18#）
     # --------------------------------------------------------------------------
-    if profile_type in ("槽钢", "工字钢"):
+    if profile_type == "槽钢":
+        from cad_config import CHANNEL_STEEL
+        matched_key = ""
+        # 按照 key 长度降序排序，优先匹配较长的 key
+        sorted_keys = sorted(CHANNEL_STEEL.keys(), key=len, reverse=True)
+        for txt in texts:
+            txt_lower = txt.lower()
+            for key in sorted_keys:
+                if key.lower() in txt_lower:
+                    matched_key = key
+                    break
+            if matched_key:
+                break
+        return matched_key
+
+    if profile_type == "工字钢":
         for txt in texts:
             mn = _parse_model_no(txt)
             if mn:
                 return mn
-        # 槽钢还支持 [数字 格式（如 [36）
-        if profile_type == "槽钢":
-            for txt in texts:
-                m = re.search(r'\[\s*(\d+)', txt)
-                if m:
-                    return f"{m.group(1)}#"
-        print(f"  [型号警告] 槽钢/工字钢零件 '{data.part_name}' 未能提取型号")
+        print(f"  [型号警告] 工字钢零件 '{data.part_name}' 未能提取型号")
         return ""
 
     # --------------------------------------------------------------------------
