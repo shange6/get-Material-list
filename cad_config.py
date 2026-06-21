@@ -143,11 +143,11 @@ EQUAL_ANGLE_STEEL = {
     90: ([6, 7, 8, 10], [8.350, 9.656, 10.946, 13.476]),
     100: ([6, 8, 10, 12, 14], [9.366, 12.276, 15.120, 17.898, 20.611]),
     # 大型承重
-    125: ([8, 10, 12, 14, 16], []),
-    140: ([10, 12, 14, 16], []),
-    160: ([10, 12, 14, 16, 18], []),
-    180: ([12, 14, 16, 18, 20], []),
-    200: ([14, 16, 18, 20, 24], [])
+    125: ([8, 10, 12, 14, 16], [15.504, 19.133, 22.696, 26.193, 29.625]),
+    140: ([10, 12, 14, 16], [21.488, 25.522, 29.490, 33.393]),
+    160: ([10, 12, 14, 16, 18], [24.729, 29.391, 33.987, 38.518, 43.542]),
+    180: ([12, 14, 16, 18, 20], [33.159, 38.383, 43.542, 48.634, 53.661]),
+    200: ([14, 16, 18, 20, 24], [42.894, 48.680, 54.401, 60.056, 71.168])
 }
 
 # 不等边角钢 ∠B×b×d
@@ -328,3 +328,162 @@ def pipe_length_by_weight(out_dia_mm: float, thick_mm: float, total_weight_kg: f
     per_m = ROUND_PIPE_COEFF * (out_dia_mm - thick_mm) * thick_mm
     return total_weight_kg / per_m
 
+
+# ====================== H型钢换算函数 ======================
+def hbeam_calc_weight(model: str, length_m: float) -> float:
+    """
+    H型钢：已知型号+长度，计算总重量 kg
+    :param model: H型钢型号字符串，如 "HN400×200"
+    :param length_m: 长度 米(m)
+    :return: 总重量 kg
+    """
+    if model not in H_BEAM:
+        raise KeyError(f"不存在该H型钢型号：{model}")
+    # 元组第五位：每米理论重量
+    _, _, _, _, per_m = H_BEAM[model]
+    total_weight = per_m * length_m
+    return round(total_weight, 3)
+
+
+def hbeam_calc_length(model: str, total_weight_kg: float) -> float:
+    """
+    H型钢：已知型号+总重量，反算对应长度 m
+    :param model: H型钢型号字符串
+    :param total_weight_kg: 总重量 kg
+    :return: 长度 米(m)
+    """
+    if model not in H_BEAM:
+        raise KeyError(f"不存在该H型钢型号：{model}")
+    _, _, _, _, per_m = H_BEAM[model]
+    if per_m <= 0:
+        raise ValueError("每米重量不能为0")
+    length = total_weight_kg / per_m
+    return round(length, 3)
+
+
+# ====================== 角钢换算函数 ======================
+def parse_angle_steel_dims(model: str) -> tuple[float, float, float] | None:
+    """
+    解析角钢型号，返回 (边1_mm, 边2_mm, 厚度_mm)。
+    支持格式: "63×63×6", "63×40×6", "∠63×6", "L63×6"
+    """
+    if not model:
+        return None
+    # 统一换算乘号，剥离角钢前缀
+    s = str(model).replace('*', '×').replace('x', '×').replace('X', '×').replace('∠', '').replace('L', '').replace('l', '').strip()
+    parts = s.split('×')
+    if len(parts) == 3:
+        try:
+            return float(parts[0]), float(parts[1]), float(parts[2])
+        except ValueError:
+            pass
+    elif len(parts) == 2:
+        # ∠63×6 或者是 63×6 -> 63×63×6 (等边角钢)
+        try:
+            side = float(parts[0])
+            t = float(parts[1])
+            return side, side, t
+        except ValueError:
+            pass
+    return None
+
+
+def angle_steel_per_m_weight(model: str) -> float:
+    """
+    计算角钢的每米理论重量 kg/m。
+    优先查询等边角钢标准库，若查不到或属于不等边角钢，使用国标理论公式兜底计算。
+    """
+    dims = parse_angle_steel_dims(model)
+    if not dims:
+        return 0.0
+    side1, side2, t = dims
+    
+    # 优先查等边角钢标准库
+    if abs(side1 - side2) < 1e-3:
+        side_int = int(side1) if side1.is_integer() else side1
+        if side_int in EQUAL_ANGLE_STEEL:
+            ts, weights = EQUAL_ANGLE_STEEL[side_int]
+            if weights:
+                try:
+                    # 查找最接近的厚度索引（容差设为 0.2mm）
+                    diffs = [abs(x - t) for x in ts]
+                    min_diff = min(diffs)
+                    if min_diff < 0.2:
+                        idx = diffs.index(min_diff)
+                        return weights[idx]
+                except Exception:
+                    pass
+        # 等边角钢公式兜底
+        return 0.00785 * t * (2 * side1 - t)
+    else:
+        # 不等边角钢公式
+        return 0.00785 * t * (side1 + side2 - t)
+
+
+def angle_steel_calc_weight(model: str, length_m: float) -> float:
+    """已知角钢型号和长度，计算理论重量 kg"""
+    per_m = angle_steel_per_m_weight(model)
+    return round(per_m * length_m, 3)
+
+
+def angle_steel_calc_length(model: str, total_weight_kg: float) -> float:
+    """已知角钢型号和总重量，反算长度 m"""
+    per_m = angle_steel_per_m_weight(model)
+    if per_m <= 0:
+        raise ValueError("角钢型号解析或理论重量计算失败，每米重量不能为0")
+    return round(total_weight_kg / per_m, 3)
+
+
+# ====================== 槽钢换算函数 ======================
+def channel_steel_per_m_weight(model: str) -> float:
+    """
+    获取槽钢的每米理论重量 kg/m。
+    """
+    if not model:
+        return 0.0
+    m = model.strip().lower()
+    if m in CHANNEL_STEEL:
+        return CHANNEL_STEEL[m][3]
+    # 兼容带 # 或不带 # 的情况
+    m_no_hash = m.replace('#', '')
+    if m_no_hash in CHANNEL_STEEL:
+        return CHANNEL_STEEL[m_no_hash][3]
+    # 兼容 "14" -> "14a"
+    if m_no_hash + "a" in CHANNEL_STEEL:
+        return CHANNEL_STEEL[m_no_hash + "a"][3]
+        
+    raise KeyError(f"标准槽钢库中未找到此槽钢型号: {model}")
+
+
+def channel_steel_calc_weight(model: str, length_m: float) -> float:
+    """已知槽钢型号和长度，计算总重量 kg"""
+    per_m = channel_steel_per_m_weight(model)
+    return round(per_m * length_m, 3)
+
+
+def channel_steel_calc_length(model: str, total_weight_kg: float) -> float:
+    """已知槽钢型号和总重量，反算长度 m"""
+    per_m = channel_steel_per_m_weight(model)
+    if per_m <= 0:
+        raise ValueError("每米重量不能为0")
+    return round(total_weight_kg / per_m, 3)
+
+
+# ====================== 圆钢/实心轴销换算函数 ======================
+def round_steel_per_m_weight(diameter_mm: float) -> float:
+    """圆钢实心圆柱每米理论重量 kg/m"""
+    return 0.00617 * diameter_mm * diameter_mm
+
+
+def round_steel_calc_weight(diameter_mm: float, length_m: float) -> float:
+    """已知直径和长度，计算理论重量 kg"""
+    per_m = round_steel_per_m_weight(diameter_mm)
+    return round(per_m * length_m, 3)
+
+
+def round_steel_calc_length(diameter_mm: float, total_weight_kg: float) -> float:
+    """已知直径和总重量，反算长度 m"""
+    per_m = round_steel_per_m_weight(diameter_mm)
+    if per_m <= 0:
+        raise ValueError("直径不能为0")
+    return round(total_weight_kg / per_m, 3)
