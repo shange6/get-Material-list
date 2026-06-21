@@ -50,10 +50,10 @@ def extract_dimensions_from_spec(item: dict) -> None:
         "length": None
     }
 
-    # 编译 regex 模式，无首尾锚定，使用捕获组获取所有数字，支持大小写 X
-    re_3d = re.compile(r"(\d+(?:\.\d+)?)[xX*×](\d+(?:\.\d+)?)[xX*×](\d+(?:\.\d+)?)")
-    re_phi2 = re.compile(r"φ(\d+(?:\.\d+)?)[xX*×](\d+(?:\.\d+)?)")
-    re_2d = re.compile(r"(\d+(?:\.\d+)?)[xX*×](\d+(?:\.\d+)?)")
+    # 编译 regex 模式，无首尾锚定，使用捕获组获取所有数字，直接使用统一的 ×
+    re_3d = re.compile(r"(\d+(?:\.\d+)?)×(\d+(?:\.\d+)?)×(\d+(?:\.\d+)?)")
+    re_phi2 = re.compile(r"φ(\d+(?:\.\d+)?)×(\d+(?:\.\d+)?)")
+    re_2d = re.compile(r"(\d+(?:\.\d+)?)×(\d+(?:\.\d+)?)")
     re_phi1 = re.compile(r"φ(\d+(?:\.\d+)?)")
     re_md1 = re.compile(r"(\d+(?:\.\d+)?)#")
     re_md2 = re.compile(r"#(\d+(?:\.\d+)?)")
@@ -65,9 +65,10 @@ def extract_dimensions_from_spec(item: dict) -> None:
         item.update(result)
         return
 
-    # 统一直径符号为 φ，统一厚度符号为 δ
+    # 统一直径符号为 φ，统一厚度符号为 δ，统一乘号为 ×
     spec_clean = unify_diameter_symbol(spec, "φ")
     spec_clean = unify_thickness_symbol(spec_clean, "δ")
+    spec_clean = spec_clean.replace('*', '×').replace('x', '×').replace('X', '×')
 
     # 按照定义的顺序进行搜索匹配，匹配到就处理并从 spec 字符串中删除被匹配的部分
 
@@ -234,12 +235,11 @@ def get_cad_model(data, material_type: str, length: float, thickness: float) -> 
                 if not any(ign in t for ign in SPEC_IGNORED_KEYWORDS)]
 
     def _parse_dims(text: str) -> list[float]:
-        """从文本中提取以 x/×/* 连接的分段尺寸数值列表。"""
-        n = text.lower().replace('×', 'x').replace('*', 'x')
-        m3 = re.search(r'(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)', n)
+        """从文本中提取以 × 连接的分段尺寸数值列表。"""
+        m3 = re.search(r'(\d+(?:\.\d+)?)\s*×\s*(\d+(?:\.\d+)?)\s*×\s*(\d+(?:\.\d+)?)', text)
         if m3:
             return [float(m3.group(1)), float(m3.group(2)), float(m3.group(3))]
-        m2 = re.search(r'(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)', n)
+        m2 = re.search(r'(\d+(?:\.\d+)?)\s*×\s*(\d+(?:\.\d+)?)', text)
         if m2:
             return [float(m2.group(1)), float(m2.group(2))]
         return []
@@ -277,27 +277,26 @@ def get_cad_model(data, material_type: str, length: float, thickness: float) -> 
             for kw in ("管", "套", "铜", "pipe", "sleeve", "steel", "copper"))
     )
     if is_pipe:
-        # 优先级1：文本中 φ[OD]x[WT] 或 [WT]xφ[OD]
+        # 优先级1：文本中 φ[OD]×[WT] 或 [WT]×φ[OD]
         for txt in texts:
-            n = DIAMETER_REPLACE_RE.sub('φ', txt.lower().replace('×', 'x').replace('*', 'x'))
-            m1 = re.search(r'φ\s*([0-9]+(?:\.[0-9]+)?)\s*x\s*([0-9]+(?:\.[0-9]+)?)', n)
-            m2 = re.search(r'([0-9]+(?:\.[0-9]+)?)\s*x\s*φ\s*([0-9]+(?:\.[0-9]+)?)', n)
+            m1 = re.search(r'φ\s*([0-9]+(?:\.[0-9]+)?)\s*×\s*([0-9]+(?:\.[0-9]+)?)', txt)
+            m2 = re.search(r'([0-9]+(?:\.[0-9]+)?)\s*×\s*φ\s*([0-9]+(?:\.[0-9]+)?)', txt)
             if m1:
-                return f"φ{fmt(float(m1.group(1)))}x{fmt(float(m1.group(2)))}"
+                return f"φ{fmt(float(m1.group(1)))}×{fmt(float(m1.group(2)))}"
             if m2:
-                return f"φ{fmt(float(m2.group(2)))}x{fmt(float(m2.group(1)))}"
+                return f"φ{fmt(float(m2.group(2)))}×{fmt(float(m2.group(1)))}"
 
         # 优先级2：文本中 2D 连字符（较大值为外径，较小值为壁厚）
         for txt in texts:
             dims = _parse_dims(txt)
             if len(dims) == 2:
-                return f"φ{fmt(max(dims))}x{fmt(min(dims))}"
+                return f"φ{fmt(max(dims))}×{fmt(min(dims))}"
 
         # 优先级3：几何兜底（双重同心圆计算内外径差的一半为壁厚）
         geom_t, max_dia = cad_analyzer.calculate_pipe_thickness_fallback_and_max_dia(data)
         if geom_t > 0.0 and max_dia > 0.0:
-            print(f"  [规格型号] 管/套类几何兜底: φ{fmt(max_dia)}x{fmt(geom_t)}")
-            return f"φ{fmt(max_dia)}x{fmt(geom_t)}"
+            print(f"  [规格型号] 管/套类几何兜底: φ{fmt(max_dia)}×{fmt(geom_t)}")
+            return f"φ{fmt(max_dia)}×{fmt(geom_t)}"
 
         # 仅提取到直径（无壁厚）
         for txt in texts:
@@ -312,28 +311,27 @@ def get_cad_model(data, material_type: str, length: float, thickness: float) -> 
     # 规则 4：角钢（含不等边角钢）→ [边1]x[边2]x[厚]
     # --------------------------------------------------------------------------
     if profile_type in ("角钢", "不等边角钢"):
-        # 优先级1：文本提取 ∠63x6 / L63x6 / 63x63x6
+        # 优先级1：文本提取 ∠63×6 / L63×6 / 63×63×6
         for txt in texts:
-            n = txt.replace('×', 'x').replace('*', 'x')
-            # 匹配 ∠A 或 L/l 开头格式，如 ∠63x6、L63x6
-            m_angle = re.search(r'(?:∠|[lL])\s*(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)', n)
+            # 匹配 ∠A 或 L/l 开头格式，如 ∠63×6、L63×6
+            m_angle = re.search(r'(?:∠|[lL])\s*(\d+(?:\.\d+)?)\s*×\s*(\d+(?:\.\d+)?)', txt)
             if m_angle:
                 side = float(m_angle.group(1))
                 t = float(m_angle.group(2))
-                return f"{fmt(side)}x{fmt(side)}x{fmt(t)}"
+                return f"{fmt(side)}×{fmt(side)}×{fmt(t)}"
             dims = _parse_dims(txt)
             if len(dims) == 3:
                 if profile_type == "不等边角钢":
                     sorted_dims = sorted(dims, reverse=True)
-                    return f"{fmt(sorted_dims[0])}x{fmt(sorted_dims[1])}x{fmt(sorted_dims[2])}"
+                    return f"{fmt(sorted_dims[0])}×{fmt(sorted_dims[1])}×{fmt(sorted_dims[2])}"
                 else:
                     # 等边角钢：取最大两个值中最小者作为边长（两边相等），最小值为厚度
                     sorted_dims = sorted(dims, reverse=True)
-                    return f"{fmt(sorted_dims[0])}x{fmt(sorted_dims[1])}x{fmt(sorted_dims[2])}"
+                    return f"{fmt(sorted_dims[0])}×{fmt(sorted_dims[1])}×{fmt(sorted_dims[2])}"
             if len(dims) == 2:
-                # [边长]x[厚] → [边长]x[边长]x[厚]（等边角钢）
+                # [边长]×[厚] → [边长]×[边长]×[厚]（等边角钢）
                 big, small = max(dims), min(dims)
-                return f"{fmt(big)}x{fmt(big)}x{fmt(small)}"
+                return f"{fmt(big)}×{fmt(big)}×{fmt(small)}"
 
         # 型号 36# 格式
         for txt in texts:
@@ -454,7 +452,7 @@ def get_cad_model(data, material_type: str, length: float, thickness: float) -> 
                     else:
                         thickness_val = valid_ts[0] if valid_ts else 0
                         
-                result_str = f"{fmt(side1)}x{fmt(side2)}x{fmt(thickness_val)}"
+                result_str = f"{fmt(side1)}×{fmt(side2)}×{fmt(thickness_val)}"
                 print(f"  [规格型号] 角钢标注兜底(不等边匹配): {result_str}")
                 return result_str
 
@@ -488,9 +486,9 @@ def get_cad_model(data, material_type: str, length: float, thickness: float) -> 
             dims = _parse_dims(txt)
             if len(dims) == 3:
                 sorted_dims = sorted(dims, reverse=True)
-                return f"{fmt(sorted_dims[0])}x{fmt(sorted_dims[1])}x{fmt(sorted_dims[2])}"
+                return f"{fmt(sorted_dims[0])}×{fmt(sorted_dims[1])}×{fmt(sorted_dims[2])}"
             if len(dims) == 2:
-                return f"{fmt(max(dims))}x{fmt(min(dims))}"
+                return f"{fmt(max(dims))}×{fmt(min(dims))}"
         print(f"  [型号警告] 方管/矩管零件 '{data.part_name}' 未能提取规格型号")
         return ""
 
@@ -527,7 +525,7 @@ def get_cad_model(data, material_type: str, length: float, thickness: float) -> 
         for txt in texts:
             dims = _parse_dims(txt)
             if len(dims) == 2:
-                return f"{fmt(min(dims))}x{fmt(max(dims))}"
+                return f"{fmt(min(dims))}×{fmt(max(dims))}"
         print(f"  [型号警告] 扁钢零件 '{data.part_name}' 未能提取规格型号")
         return ""
 
@@ -539,7 +537,7 @@ def get_cad_model(data, material_type: str, length: float, thickness: float) -> 
             dims = _parse_dims(txt)
             if len(dims) == 3:
                 sorted_dims = sorted(dims, reverse=True)
-                return f"{fmt(sorted_dims[0])}x{fmt(sorted_dims[1])}x{fmt(sorted_dims[2])}"
+                return f"{fmt(sorted_dims[0])}×{fmt(sorted_dims[1])}×{fmt(sorted_dims[2])}"
         print(f"  [型号警告] H钢零件 '{data.part_name}' 未能提取规格型号")
         return ""
 
@@ -568,7 +566,7 @@ def get_cad_model(data, material_type: str, length: float, thickness: float) -> 
             nv = cad_analyzer.get_numeric_dimensions_on_component(data, min_comp, tol=15.0)
             if nv:
                 nv.sort(reverse=True)
-                result_str = "x".join([fmt(v) for v in nv])
+                result_str = "×".join([fmt(v) for v in nv])
                 print(f"  [型材自动提取型号] 几何兜底结果: {result_str}")
                 return result_str
 
@@ -581,9 +579,9 @@ def get_cad_model(data, material_type: str, length: float, thickness: float) -> 
         dims = _parse_dims(txt)
         if len(dims) == 3:
             sorted_dims = sorted(dims, reverse=True)
-            return f"{fmt(sorted_dims[0])}x{fmt(sorted_dims[1])}x{fmt(sorted_dims[2])}"
+            return f"{fmt(sorted_dims[0])}×{fmt(sorted_dims[1])}×{fmt(sorted_dims[2])}"
         if len(dims) == 2:
-            return f"{fmt(max(dims))}x{fmt(min(dims))}"
+            return f"{fmt(max(dims))}×{fmt(min(dims))}"
 
     print(f"  [型号警告] 未识别型材 '{data.part_name}' (类型: {material_type}, 子类: {profile_type})，无法提取规格型号")
     return ""

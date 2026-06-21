@@ -177,13 +177,13 @@ def classify_part_type(data, thickness_val: float) -> str:
             return "工字钢"
 
     for txt in data.flattened_texts:
-        has_dia = any(s in txt for s in ('∮', 'ф', 'Ф', '%%c', 'ø', 'Ø', 'φ', 'Φ', '∅'))
-        if has_dia and any(m in txt for m in ('x', '*', '×')):
+        has_dia = 'φ' in txt
+        if has_dia and '×' in txt:
             return "圆管"
 
     for txt in data.flattened_texts:
-        has_dia = any(s in txt for s in ('∮', 'ф', 'Ф', '%%c', 'ø', 'Ø', 'φ', 'Φ', '∅'))
-        if has_dia and not any(m in txt for m in ('x', '*', '×')):
+        has_dia = 'φ' in txt
+        if has_dia and '×' not in txt:
             return "圆钢"
 
     return ""
@@ -669,14 +669,13 @@ def calculate_diameter(data) -> float:
 
 def extract_thickness_from_spec(spec_str: str) -> float:
     """
-    从规格/型号文本中提取型材厚度值（例如从 '50x50x5'、'∮50x5' 提取最小数值 5.0 作为厚度）。
+    从规格/型号文本中提取型材厚度值（例如从 '50×50×5'、'∮50×5' 提取最小数值 5.0 作为厚度）。
     """
     if not spec_str or spec_str == "-":
         return 0.0
     cross_section = spec_str.split('，L=')[0].split(',L=')[0].split('，l=')[0].split(',l=')[0].strip()
-    cross_norm = cross_section.lower().replace('×', 'x').replace('*', 'x')
-    if 'x' in cross_norm:
-        parts = cross_norm.split('x')
+    if '×' in cross_section:
+        parts = cross_section.split('×')
         nums = []
         for p in parts:
             m = re.search(r'(\d+(?:\.\d+)?)', p)

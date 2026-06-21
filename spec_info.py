@@ -86,6 +86,9 @@ def _clean_text(text: str) -> str:
     text = unify_diameter_symbol(text, "φ")
     text = unify_thickness_symbol(text, "δ")
     
+    # 5. 统一乘号为 ×
+    text = text.replace('*', '×').replace('x', '×').replace('X', '×')
+    
     return text.strip()
 
 
@@ -469,7 +472,7 @@ def save_result_to_excel(dedup_list: list[dict], output_excel_path: str):
             diameter_val = str(item.get("diameter", "") or "").strip()
             thickness_val = str(item.get("thickness", "") or "").strip()
             if diameter_val and thickness_val:
-                row["型号"] = f"φ{diameter_val}x{thickness_val}"
+                row["型号"] = f"φ{diameter_val}×{thickness_val}"
             elif diameter_val:
                 row["型号"] = f"φ{diameter_val}"
             elif thickness_val:

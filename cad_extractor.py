@@ -73,6 +73,8 @@ def _clean_text(raw_text: str) -> str:
     clean = clean.replace('{', '').replace('}', '').replace(r'\P', ' ').replace('\n', ' ').strip()
     # 将常见的各种直径符号变体统一规范化为 'φ'
     clean = DIAMETER_REPLACE_RE.sub('φ', clean)
+    # 统一乘号为 ×
+    clean = clean.replace('*', '×').replace('x', '×').replace('X', '×')
     return clean.strip()
 
 
