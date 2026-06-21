@@ -256,7 +256,7 @@ if __name__ == "__main__":
     workspace_dir = r"C:\Users\panzheng\Desktop\check_cad"
     spec_file = os.path.join(workspace_dir, "spec_info_result.xlsx")
     cad_file = os.path.join(workspace_dir, "cad_info_result.xlsx")
-    output_file = os.path.join(workspace_dir, "merge_info_result.xlsx")
+    output_file = os.path.join(workspace_dir, "merge1_info_result.xlsx")
     
     # 支持命令行参数覆盖
     if len(sys.argv) > 1:

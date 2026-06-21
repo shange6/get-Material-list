@@ -457,14 +457,29 @@ def save_result_to_excel(dedup_list: list[dict], output_excel_path: str):
         for eng_key, chn_col in field_mapping.items():
             row[chn_col] = item.get(eng_key, "")
 
-        # 将厚度合并进型号列：原型号有内容 → 追加 δ+厚度；无内容 → 直接用厚度
-        thickness_val = str(item.get("thickness", "") or "").strip()
-        if thickness_val:
-            existing_model = str(row.get("型号", "") or "").strip()
-            if existing_model:
-                row["型号"] = existing_model + "δ" + thickness_val
-            else:
+        # 处理型号列映射：
+        # 如果初始型号为空（如钢管无#号等），则检测直径和厚度：
+        # - 如果都有，写入 φ直径x厚度
+        # - 如果只有直径，写入 φ直径
+        # - 如果只有厚度，写入 厚度
+        # - 如果都没有，为空 ""
+        # 如果初始型号不为空，则若有厚度追加 δ+厚度
+        existing_model = str(row.get("型号", "") or "").strip()
+        if not existing_model:
+            diameter_val = str(item.get("diameter", "") or "").strip()
+            thickness_val = str(item.get("thickness", "") or "").strip()
+            if diameter_val and thickness_val:
+                row["型号"] = f"φ{diameter_val}x{thickness_val}"
+            elif diameter_val:
+                row["型号"] = f"φ{diameter_val}"
+            elif thickness_val:
                 row["型号"] = thickness_val
+            else:
+                row["型号"] = ""
+        else:
+            thickness_val = str(item.get("thickness", "") or "").strip()
+            if thickness_val:
+                row["型号"] = existing_model + "δ" + thickness_val
 
         export_data.append(row)
         

@@ -218,3 +218,113 @@ CHANNEL_STEEL = {
     "40b":  (400, 102, 12.5, 65.208),
     "40c":  (400, 104, 14.5, 71.488),
 }
+
+# H型钢国标 GB/T 11263-2017
+H_BEAM = {
+    # HN 窄翼缘 梁
+    "HN100×50":    (100, 50, 3.2, 4.5, 6.88),
+    "HN150×75":    (150, 75, 3.6, 5.0, 10.7),
+    "HN200×100":   (200, 100, 5.5, 8.0, 21.7),
+    "HN250×125":   (250, 125, 6.0, 9.0, 29.1),
+    "HN300×150":   (300, 150, 6.5, 9.0, 37.3),
+    "HN350×175":   (350, 175, 7.0, 11.0, 50.0),
+    "HN400×200":   (400, 200, 8.0, 13.0, 66.0),
+    "HN450×200":   (450, 200, 9.0, 14.0, 76.5),
+    "HN500×200":   (500, 200, 10.0, 16.0, 89.6),
+    "HN600×200":   (600, 200, 11.0, 17.0, 106),
+
+    # HM 中翼缘 梁柱两用
+    "HM150×100":   (150, 100, 6.0, 9.0, 18.5),
+    "HM200×150":   (200, 150, 6.0, 9.0, 29.1),
+    "HM250×175":   (250, 175, 7.0, 11.0, 40.2),
+    "HM300×200":   (300, 200, 8.0, 12.0, 48.8),
+    "HM350×250":   (350, 250, 9.0, 14.0, 66.1),
+    "HM400×300":   (400, 300, 10.0, 16.0, 85.8),
+
+    # HW 宽翼缘 立柱
+    "HW100×100":   (100, 100, 6.0, 8.0, 17.2),
+    "HW150×150":   (150, 150, 7.0, 10.0, 31.9),
+    "HW200×200":   (200, 200, 8.0, 12.0, 49.9),
+    "HW250×250":   (250, 250, 9.0, 14.0, 72.4),
+    "HW300×300":   (300, 300, 10.0, 15.0, 94.5),
+    "HW350×350":   (350, 350, 12.0, 19.0, 135),
+    "HW400×400":   (400, 400, 13.0, 21.0, 172),
+}
+
+
+
+# ====================== 钢板计算常量 ======================
+# 矩形钢板系数：长m、宽m、厚mm
+PLATE_COEFF = 7.85
+# 扁钢/窄条钢板系数：厚mm、宽mm、长度m
+FLAT_STEEL_COEFF = 0.00785
+# 钢材密度 t/m³
+STEEL_DENSITY = 7.85
+
+# 钢材换算系数（方管、角钢、扁钢通用 mm/m 单位体系）
+STEEL_COEFF_MM_M = 0.00785
+
+# 圆管钢管专用换算系数
+ROUND_PIPE_COEFF = 0.02466
+
+# ====================== 钢板/扁钢换算函数 ======================
+def plate_calc_LW(weight: float, thick_mm: float) -> float:
+    """
+    根据钢板总重量、厚度，计算 L*W 总面积（单位：平方米㎡）
+    :param weight: 钢板总重量 kg
+    :param thick_mm: 钢板厚度 mm
+    :return: S = L × W 面积 ㎡
+    """
+    return weight / (thick_mm * PLATE_COEFF)
+
+
+def plate_calc_weight(length_m: float, width_m: float, thick_mm: float) -> float:
+    """已知长宽厚，计算钢板总重量 kg"""
+    return length_m * width_m * thick_mm * PLATE_COEFF
+
+
+def flat_per_m_weight(thick_mm: float, width_mm: float) -> float:
+    """扁钢：计算每米理论重量 kg/m"""
+    return thick_mm * width_mm * FLAT_STEEL_COEFF
+
+
+def flat_calc_length(total_weight: float, thick_mm: float, width_mm: float) -> float:
+    """扁钢：已知总重量求总长度 m"""
+    return total_weight / (thick_mm * width_mm * FLAT_STEEL_COEFF)
+
+
+# ====================== 方管换算函数 ======================
+def square_tube_weight_by_length(outer_side_mm: float, thick_mm: float, length_m: float) -> float:
+    """
+    方管：已知尺寸+长度，计算总重量 kg
+    :param outer_side_mm: 外边长 A mm
+    :param thick_mm: 壁厚 t mm
+    :param length_m: 长度 L m
+    :return: 总重量 kg
+    """
+    per_m = STEEL_COEFF_MM_M * 4 * thick_mm * (outer_side_mm - thick_mm)
+    return per_m * length_m
+
+def square_tube_length_by_weight(outer_side_mm: float, thick_mm: float, total_weight_kg: float) -> float:
+    """
+    方管：已知尺寸+总重量，反算长度 m
+    :param outer_side_mm: 外边长 A mm
+    :param thick_mm: 壁厚 t mm
+    :param total_weight_kg: 总重量 G kg
+    :return: 对应长度 m
+    """
+    per_m = STEEL_COEFF_MM_M * 4 * thick_mm * (outer_side_mm - thick_mm)
+    return total_weight_kg / per_m
+
+
+# ====================== 圆管换算函数 ======================
+def pipe_weight_by_length(out_dia_mm: float, thick_mm: float, length_m: float) -> float:
+    """已知外径、壁厚、长度，计算钢管总重量(kg)"""
+    per_m = ROUND_PIPE_COEFF * (out_dia_mm - thick_mm) * thick_mm
+    return per_m * length_m
+
+def pipe_length_by_weight(out_dia_mm: float, thick_mm: float, total_weight_kg: float) -> float:
+    """已知外径、壁厚、总重量，反算钢管长度(m)"""
+    per_m = ROUND_PIPE_COEFF * (out_dia_mm - thick_mm) * thick_mm
+    return total_weight_kg / per_m
+
