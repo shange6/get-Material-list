@@ -251,7 +251,40 @@ H_BEAM = {
     "HW400×400":   (400, 400, 13.0, 21.0, 172),
 }
 
-
+# 方管 key:"边长×壁厚", value:(外边长A mm, 壁厚t mm, 每米理论重量kg/m)
+SQUARE_TUBE = {
+    # 小型方管
+    "20×1.2":  (20, 1.2, 0.703),
+    "20×1.5":  (20, 1.5, 0.863),
+    "20×2":    (20, 2.0, 1.130),
+    "25×1.5":  (25, 1.5, 1.113),
+    "25×2":    (25, 2.0, 1.460),
+    "30×1.5":  (30, 1.5, 1.363),
+    "30×2":    (30, 2.0, 1.790),
+    "30×2.5":  (30, 2.5, 2.198),
+    "40×2":    (40, 2.0, 2.490),
+    "40×2.5":  (40, 2.5, 3.058),
+    "40×3":    (40, 3.0, 3.602),
+    "50×2":    (50, 2.0, 3.190),
+    "50×2.5":  (50, 2.5, 3.910),
+    "50×3":    (50, 3.0, 4.602),
+    # 中型方管
+    "60×2.5":  (60, 2.5, 4.763),
+    "60×3":    (60, 3.0, 5.602),
+    "80×2.5":  (80, 2.5, 6.463),
+    "80×3":    (80, 3.0, 7.602),
+    "80×4":    (80, 4.0, 9.796),
+    "100×3":   (100, 3.0, 9.602),
+    "100×4":   (100, 4.0, 12.396),
+    "100×5":   (100, 5.0, 14.982),
+    # 大型方管
+    "120×4":   (120, 4.0, 14.996),
+    "120×5":   (120, 5.0, 18.182),
+    "150×4":   (150, 4.0, 18.800),
+    "150×5":   (150, 5.0, 22.982),
+    "200×5":   (200, 5.0, 30.982),
+    "200×6":   (200, 6.0, 36.913),
+}
 
 # ====================== 钢板计算常量 ======================
 # 矩形钢板系数：长m、宽m、厚mm
@@ -487,3 +520,35 @@ def round_steel_calc_length(diameter_mm: float, total_weight_kg: float) -> float
     if per_m <= 0:
         raise ValueError("直径不能为0")
     return round(total_weight_kg / per_m, 3)
+
+def square_tube_weight_by_length(model: str, length_m: float) -> float:
+    """
+    方管：型号+长度 → 总重量 kg
+    :param model: 规格字符串 "40×2.0"
+    :param length_m: 长度 m
+    :return: 总重量 kg
+    """
+    if model not in SQUARE_TUBE:
+        raise KeyError(f"不存在方管规格：{model}")
+    _, _, per_m = SQUARE_TUBE[model]
+    total_w = per_m * length_m
+    return round(total_w, 3)
+
+
+def square_tube_length_by_weight(model: str, total_weight_kg: float) -> float:
+    """
+    方管：型号+总重量 → 对应长度 m
+    """
+    if model not in SQUARE_TUBE:
+        raise KeyError(f"不存在方管规格：{model}")
+    _, _, per_m = SQUARE_TUBE[model]
+    if per_m <= 0 or total_weight_kg <= 0:
+        raise ValueError("重量/单米重不能为0或负数")
+    length = total_weight_kg / per_m
+    return round(length, 3)
+
+
+# 无查表、仅靠尺寸手动计算函数（备用）
+def square_tube_calc_per_m(A_mm: float, t_mm: float) -> float:
+    """输入边长、壁厚，算出每米重量"""
+    return 0.00785 * 4 * t_mm * (A_mm - t_mm)

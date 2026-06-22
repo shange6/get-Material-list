@@ -7,7 +7,13 @@
 
 import os
 import sys
+import re
 import pandas as pd
+
+# 把当前脚本所在的目录加入到 sys.path，确保能正确导入 cad_config
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+import cad_config
+
 
 def is_empty(val):
     """
@@ -17,6 +23,219 @@ def is_empty(val):
         return True
     s = str(val).strip()
     return s in ("", "-", "None", "null", "未标明")
+
+def parse_float_safe(val):
+    if val is None or pd.isna(val):
+        return None
+    s = str(val).strip()
+    if s in ("", "-", "None", "null", "未标明"):
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        pass
+    m = re.search(r'([0-9]+(?:\.[0-9]+)?)', s)
+    if m:
+        try:
+            return float(m.group(1))
+        except ValueError:
+            pass
+    return None
+
+def parse_thickness(model: str) -> float | None:
+    return parse_float_safe(model)
+
+def parse_square_tube_dims(model: str) -> tuple[float, float] | None:
+    if not model:
+        return None
+    s = str(model).replace('*', '×').replace('x', '×').replace('X', '×').strip()
+    parts = s.split('×')
+    if len(parts) == 3:
+        try:
+            return float(parts[0]), float(parts[2])
+        except ValueError:
+            pass
+    elif len(parts) == 2:
+        try:
+            return float(parts[0]), float(parts[1])
+        except ValueError:
+            pass
+    return None
+
+def normalize_square_tube_model(model: str) -> str | None:
+    if not model:
+        return None
+    s = str(model).replace('*', '×').replace('x', '×').replace('X', '×').strip()
+    parts = s.split('×')
+    if len(parts) == 3:
+        if parts[0] == parts[1]:
+            return f"{parts[0]}×{parts[2]}"
+    elif len(parts) == 2:
+        return f"{parts[0]}×{parts[1]}"
+    return None
+
+def parse_rect_tube_dims(model: str) -> tuple[float, float, float] | None:
+    if not model:
+        return None
+    s = str(model).replace('*', '×').replace('x', '×').replace('X', '×').strip()
+    parts = s.split('×')
+    if len(parts) == 3:
+        try:
+            return float(parts[0]), float(parts[1]), float(parts[2])
+        except ValueError:
+            pass
+    return None
+
+def parse_pipe_dims(model: str) -> tuple[float, float] | None:
+    if not model:
+        return None
+    s = str(model).replace('*', '×').replace('x', '×').replace('X', '×').replace('φ', '').replace('∮', '').strip()
+    parts = s.split('×')
+    if len(parts) == 2:
+        try:
+            return float(parts[0]), float(parts[1])
+        except ValueError:
+            pass
+    return None
+
+def parse_round_steel_dia(model: str) -> float | None:
+    if not model:
+        return None
+    s = str(model).replace('φ', '').replace('∮', '').strip()
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+def parse_flat_steel_dims(model: str) -> tuple[float, float] | None:
+    if not model:
+        return None
+    s = str(model).replace('*', '×').replace('x', '×').replace('X', '×').strip()
+    parts = s.split('×')
+    if len(parts) == 2:
+        try:
+            return float(parts[0]), float(parts[1])
+        except ValueError:
+            pass
+    return None
+
+def calculate_area_or_length(mat: str, model: str, weight: float) -> tuple[float | None, float | None]:
+    try:
+        weight_val = float(weight)
+    except (ValueError, TypeError):
+        return None, None
+        
+    if not mat or weight_val <= 0:
+        return None, None
+
+    mat_str = str(mat).strip()
+    model_str = str(model).strip() if not is_empty(model) else ""
+    if not model_str:
+        return None, None
+
+    # 1. 钢板 / 板材
+    if "板" in mat_str or mat_str == "钢板":
+        thick = parse_thickness(model_str)
+        if thick is not None and thick > 0:
+            try:
+                area = cad_config.plate_calc_LW(weight_val, thick)
+                return round(area, 4), None
+            except Exception:
+                pass
+
+    # 2. 角钢
+    elif "角钢" in mat_str:
+        try:
+            length = cad_config.angle_steel_calc_length(model_str, weight_val)
+            return None, round(length, 3)
+        except Exception:
+            pass
+
+    # 3. 槽钢
+    elif "槽钢" in mat_str:
+        try:
+            length = cad_config.channel_steel_calc_length(model_str, weight_val)
+            return None, round(length, 3)
+        except Exception:
+            pass
+
+    # 4. H型钢 / H钢
+    elif "H型钢" in mat_str or "H钢" in mat_str:
+        try:
+            length = cad_config.hbeam_calc_length(model_str, weight_val)
+            return None, round(length, 3)
+        except Exception:
+            pass
+
+    # 5. 方管
+    elif mat_str == "方管":
+        norm_model = normalize_square_tube_model(model_str)
+        if norm_model and norm_model in getattr(cad_config, "SQUARE_TUBE", {}):
+            try:
+                length = cad_config.square_tube_length_by_weight(norm_model, weight_val)
+                return None, round(length, 3)
+            except Exception:
+                pass
+        else:
+            # Fallback to manual calculation
+            parsed = parse_square_tube_dims(model_str)
+            if parsed:
+                side, thick = parsed
+                try:
+                    per_m = cad_config.square_tube_calc_per_m(side, thick)
+                    if per_m > 0:
+                        length = weight_val / per_m
+                        return None, round(length, 3)
+                except Exception:
+                    pass
+
+    # 6. 矩管
+    elif mat_str == "矩管":
+        parsed = parse_rect_tube_dims(model_str)
+        if parsed:
+            A, B, t = parsed
+            try:
+                per_m = 0.00785 * 2 * t * (A + B - 2 * t)
+                if per_m > 0:
+                    length = weight_val / per_m
+                    return None, round(length, 3)
+            except Exception:
+                pass
+
+    # 7. 圆管 / 铜管 / 钢管
+    elif mat_str in ("圆管", "铜管", "钢管"):
+        parsed = parse_pipe_dims(model_str)
+        if parsed:
+            out_dia, thick = parsed
+            try:
+                length = cad_config.pipe_length_by_weight(out_dia, thick, weight_val)
+                return None, round(length, 3)
+            except Exception:
+                pass
+
+    # 8. 圆钢
+    elif "圆钢" in mat_str:
+        dia = parse_round_steel_dia(model_str)
+        if dia is not None and dia > 0:
+            try:
+                length = cad_config.round_steel_calc_length(dia, weight_val)
+                return None, round(length, 3)
+            except Exception:
+                pass
+
+    # 9. 扁钢
+    elif "扁钢" in mat_str:
+        parsed = parse_flat_steel_dims(model_str)
+        if parsed:
+            thick, width = parsed
+            try:
+                length = cad_config.flat_calc_length(weight_val, thick, width)
+                return None, round(length, 3)
+            except Exception:
+                pass
+
+    return None, None
+
 
 def merge2_excel(input_path, output_path):
     print(f"开始读取: {input_path}")
@@ -105,6 +324,21 @@ def merge2_excel(input_path, output_path):
     
     # 按照材质分类和型号进行排序
     df_out = df_out.sort_values(by=["材质分类", "型号"], ascending=True, na_position='last')
+    
+    # 对数据进行排序后，根据cad_config.py的重量和面积（钢板），重量和长度（型材）的转换函数，根据材料分类，计算出材料的面积或者长度
+    areas = []
+    lengths = []
+    for idx, row in df_out.iterrows():
+        mat = row["材质分类"]
+        model = row["型号"]
+        weight = row["总重"]
+        
+        area, length = calculate_area_or_length(mat, model, weight)
+        areas.append(area if area is not None else "")
+        lengths.append(length if length is not None else "")
+        
+    df_out["计算面积(㎡)"] = areas
+    df_out["计算长度(m)"] = lengths
     
     try:
         df_out.to_excel(output_path, index=False)
