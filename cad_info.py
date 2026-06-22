@@ -1,4 +1,4 @@
-﻿# check_dwg_info.py
+# check_dwg_info.py
 import os
 import sys
 import shutil
@@ -45,12 +45,12 @@ def _analyze_single_file(filepath: str, dxf_map: dict) -> tuple:
                 part_type     = cad_analyzer.get_material_type(data, initial_thickness)
 
                 if part_type == "外购件":
-                    return (filename, part_name, "外购件", "-", "-", "-", "-", weight_val, "-", "外购件")
+                    return (filename, part_name, "外购件", "-", "-", "-", "-", "-", weight_val, "-", "外购件")
                 if part_type == "组合件":
-                    return (filename, part_name, "组合件", "-", "-", "-", "-", weight_val, "-", "组合件")
+                    return (filename, part_name, "组合件", "-", "-", "-", "-", "-", weight_val, "-", "组合件")
 
                 length = cad_analyzer.get_length(data, initial_thickness)
-                width  = cad_analyzer.get_width(data, initial_thickness)
+                side_len, side_width = cad_analyzer.get_section_dimensions(data)
 
                 if part_type == "圆钢":
                     initial_thickness = 0.0
@@ -67,8 +67,6 @@ def _analyze_single_file(filepath: str, dxf_map: dict) -> tuple:
                         status_str = "计算厚度"
                     thickness_str = str(thickness) if thickness > 0.0 else "未标明"
                     final_model = model if model else thickness_str
-                    length_str  = str(length)
-                    width_str   = str(width)
                 else:
                     if part_type in ("圆钢", "方钢"):
                         final_model = model
@@ -86,14 +84,16 @@ def _analyze_single_file(filepath: str, dxf_map: dict) -> tuple:
                                 final_model = thickness_str
                         else:
                             final_model = model
-                    length_str = str(length)
-                    width_str  = "-"
+
+                side_len_str = cad_analyzer.fmt_num(side_len) if side_len > 0 else "-"
+                side_width_str = cad_analyzer.fmt_num(side_width) if side_width > 0 else "-"
+                length_str = cad_analyzer.fmt_num(length) if length > 0 else "-"
 
                 return (filename, part_name, part_type, final_model, diameter_str,
-                        length_str, width_str, weight_val, str(shapes_count), status_str)
+                        side_len_str, side_width_str, length_str, weight_val, str(shapes_count), status_str)
 
     except Exception as e:
-        return (filename, "解析失败", "-", "-", "-", "-", "-", "-", "-", f"错误: {str(e)}")
+        return (filename, "解析失败", "-", "-", "-", "-", "-", "-", "-", "-", f"错误: {str(e)}")
 
 
 def process_dwgs_generator(directory: str, filter_name: str = None, limit: int = None):
@@ -175,8 +175,9 @@ def save_result_to_excel(directory: str, output_excel_path: str, filter_name: st
         "材质分类",
         "规格型号",
         "最大直径",
-        "长(mm)",
-        "宽(mm)",
+        "边长",
+        "边宽",
+        "长度",
         "单重(kg)",
         "图形数",
         "备注"
@@ -198,8 +199,9 @@ def print_result_json(directory: str, filter_name: str = None, limit: int = None
         "true_material",
         "model",
         "diameter",
-        "long_side",
-        "short_side",
+        "side_len",
+        "side_width",
+        "length",
         "unit_mass",
         "shapes_count",
         "remark"
@@ -243,8 +245,9 @@ if __name__ == "__main__":
             "材质分类",
             "规格型号",
             "最大直径",
-            "长(mm)",
-            "宽(mm)",
+            "边长",
+            "边宽",
+            "长度",
             "单重(kg)",
             "图形数",
             "备注"

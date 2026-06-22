@@ -821,3 +821,34 @@ def get_weight(data) -> str:
     获取零件的单重。
     """
     return extract_weight(data)
+
+
+def get_section_dimensions(data) -> tuple[float, float]:
+    """
+    根据面积最小的封闭图形获取截面尺寸，返回 (边长, 边宽)。
+    长的为边长，短的为边宽。
+    """
+    entities = data.geom_entities
+    if not entities:
+        return 0.0, 0.0
+    shapes_count, min_comp, active_components = get_shape_count_and_min_area_shape(entities, data=data)
+    if not min_comp:
+        return 0.0, 0.0
+        
+    w_bbox = min_comp['bbox'][2] - min_comp['bbox'][0]
+    h_bbox = min_comp['bbox'][3] - min_comp['bbox'][1]
+    
+    best_w = w_bbox
+    best_h = h_bbox
+    
+    # 尝试通过端点匹配获取相关的尺寸标注值（以防缩放图纸非1:1比例）
+    dims = get_numeric_dimensions_by_endpoints(data, min_comp, tol=30.0)
+    if dims:
+        candidates_w = [d for d in dims if abs(d - w_bbox) < 10.0]
+        candidates_h = [d for d in dims if abs(d - h_bbox) < 10.0]
+        if candidates_w:
+            best_w = candidates_w[0]
+        if candidates_h:
+            best_h = candidates_h[0]
+            
+    return clean_num_type(max(best_w, best_h)), clean_num_type(min(best_w, best_h))
