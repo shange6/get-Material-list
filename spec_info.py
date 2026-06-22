@@ -433,10 +433,7 @@ def refine_dimensions_by_material(item: dict) -> None:
             
     # 3. 钢板 (钢板, 不锈钢板, 花纹板, 锰板)
     elif mat in ("钢板", "不锈钢板", "花纹板", "锰板"):
-        if not item.get("thickness"):
-            m = re.search(r'(\d+(?:\.[0-9]+)?)', spec_clean)
-            if m:
-                item["thickness"] = m.group(1)
+        pass
                 
     # 4. 圆钢
     elif mat == "圆钢":
@@ -599,7 +596,7 @@ def save_result_to_excel(dedup_list: list[dict], output_excel_path: str):
                 row["型号"] = ""
         else:
             thickness_val = str(item.get("thickness", "") or "").strip()
-            if thickness_val:
+            if thickness_val and true_mat != "槽钢":
                 row["型号"] = existing_model + "δ" + thickness_val
 
         export_data.append(row)
