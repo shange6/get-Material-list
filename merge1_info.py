@@ -137,14 +137,14 @@ def merge_excels(spec_path, cad_path, output_path):
         model_spec = spec_row.get('型号', '')
         model_cad = cad_row.get('规格型号', '') if cad_row is not None else ''
         
-        len_spec = spec_row.get('长度(mm)', '')
+        len_spec = spec_row.get('长度', '')
         dia_cad = cad_row.get('最大直径', '') if cad_row is not None else ''
         
-        long_spec = spec_row.get('长(mm)', '')
-        long_cad = cad_row.get('长(mm)', '') if cad_row is not None else ''
+        long_spec = spec_row.get('边长', '')
+        long_cad = cad_row.get('边长', '') if cad_row is not None else ''
         
-        width_spec = spec_row.get('宽(mm)', '')
-        width_cad = cad_row.get('宽(mm)', '') if cad_row is not None else ''
+        width_spec = spec_row.get('边宽', '')
+        width_cad = cad_row.get('边宽', '') if cad_row is not None else ''
 
         # 整理成一行数据 (共 18 列)
         row_data = [
@@ -185,10 +185,10 @@ def merge_excels(spec_path, cad_path, output_path):
         "型号",
         "长度",
         "最大直径",
-        "长",
-        "长",
-        "宽",
-        "宽"
+        "边长",
+        "边长",
+        "边宽",
+        "边宽"
     ]
     
     df_merged = pd.DataFrame(merged_rows, columns=columns_list)
@@ -216,8 +216,8 @@ def merge_excels(spec_path, cad_path, output_path):
             (5, 6),   # 单重 vs 单重
             (8, 9),   # 材质分类 vs 材质分类
             (11, 12), # 型号 vs 型号
-            (15, 16), # 长 vs 长
-            (17, 18)  # 宽 vs 宽
+            (15, 16), # 边长 vs 边长
+            (17, 18)  # 边宽 vs 边宽
         ]
 
         # 从第 2 行（跳过标题行）到最后一行
