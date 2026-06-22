@@ -232,30 +232,6 @@ if __name__ == "__main__":
 
     if odafc.is_installed():
         print("ODAFileConverter 已成功连接！开始读取图纸...\n", file=sys.stderr)
-
-        # 1. 运行提取（单次执行，避免多次调用）
-        rows = list(process_dwgs_generator(target_dir, limit=limit_count))
-
-        # 2. 写入 Excel 文件
-        import pandas as pd
-        cols = [
-            "序号",
-            "图纸文件名",
-            "零件名称",
-            "材质分类",
-            "规格型号",
-            "最大直径",
-            "边长",
-            "边宽",
-            "长度",
-            "单重(kg)",
-            "图形数",
-            "备注"
-        ]
-        # 过滤掉材质分类为组合件和外购件的记录
-        filtered_rows = [r for r in rows if r[3] not in ("组合件", "外购件")]
-        df = pd.DataFrame(filtered_rows, columns=cols)
-        df.to_excel(output_excel, index=False)
-        print(f"\n[Excel 导出成功] 结果已保存至: {output_excel}", file=sys.stderr)
+        save_result_to_excel(target_dir, output_excel, limit=limit_count)
     else:
         print("错误：ODAFileConverter 路径未正确配置，请核实路径。", file=sys.stderr)
