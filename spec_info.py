@@ -409,6 +409,120 @@ def extract_drawing_data_and_structure(filepath: str) -> dict | None:
     return data
 
 
+def refine_dimensions_by_material(item: dict) -> None:
+    """
+    根据材料分类名称，精细解构物料规格中的型号，分割为直径、边长、边宽、厚度、长度。
+    """
+    mat = item.get("true_material", "")
+    spec = item.get("spec", "") or ""
+    
+    # 统一直径/厚度符号，统一乘号，以方便本地提取
+    spec_clean = unify_diameter_symbol(spec, "φ")
+    spec_clean = unify_thickness_symbol(spec_clean, "δ")
+    spec_clean = spec_clean.replace('*', '×').replace('x', '×').replace('X', '×').strip()
+    
+    # 1. 方管
+    if mat == "方管":
+        if item.get("long_side") and not item.get("short_side"):
+            item["short_side"] = item["long_side"]
+            
+    # 2. 角钢
+    elif mat == "角钢":
+        if item.get("long_side") and not item.get("short_side"):
+            item["short_side"] = item["long_side"]
+            
+    # 3. 钢板 (钢板, 不锈钢板, 花纹板, 锰板)
+    elif mat in ("钢板", "不锈钢板", "花纹板", "锰板"):
+        if not item.get("thickness"):
+            m = re.search(r'(\d+(?:\.[0-9]+)?)', spec_clean)
+            if m:
+                item["thickness"] = m.group(1)
+                
+    # 4. 圆钢
+    elif mat == "圆钢":
+        if not item.get("diameter"):
+            m = re.search(r'(\d+(?:\.[0-9]+)?)', spec_clean)
+            if m:
+                item["diameter"] = m.group(1)
+                
+    # 5. 圆管 / 铜管 / 钢管
+    elif mat in ("圆管", "铜管", "钢管"):
+        item["long_side"] = None
+        item["short_side"] = None
+        
+    # 6. 槽钢
+    elif mat == "槽钢":
+        model_str = item.get("model", "") or ""
+        m = model_str.strip().lower()
+        from cad_config import CHANNEL_STEEL
+        h, b, d = None, None, None
+        if m in CHANNEL_STEEL:
+            h, b, d, _ = CHANNEL_STEEL[m]
+        else:
+            m_no_hash = m.replace('#', '')
+            if m_no_hash in CHANNEL_STEEL:
+                h, b, d, _ = CHANNEL_STEEL[m_no_hash]
+            elif m_no_hash + "a" in CHANNEL_STEEL:
+                h, b, d, _ = CHANNEL_STEEL[m_no_hash + "a"]
+        if h is not None:
+            item["long_side"] = str(h)
+            item["short_side"] = str(b)
+            item["thickness"] = str(d)
+            
+    # 7. H型钢 / H钢
+    elif mat in ("H型钢", "H钢"):
+        model_str = item.get("model", "") or ""
+        m_key = model_str.strip().upper()
+        from cad_config import H_BEAM
+        if m_key in H_BEAM:
+            h, b, t1, t2, _ = H_BEAM[m_key]
+            item["long_side"] = str(h)
+            item["short_side"] = str(b)
+            item["thickness"] = str(t1)
+        else:
+            m = re.findall(r'(\d+(?:\.[0-9]+)?)', spec_clean)
+            if len(m) >= 3:
+                item["long_side"] = m[0]
+                item["short_side"] = m[1]
+                item["thickness"] = m[2]
+                
+    # 8. 工字钢
+    elif mat == "工字钢":
+        model_str = item.get("model", "") or ""
+        m = model_str.strip().lower()
+        m_key = m.replace('#', '')
+        from cad_config import I_BEAM
+        h, b, d = None, None, None
+        if m_key in I_BEAM:
+            h, b, d, _ = I_BEAM[m_key]
+        elif m_key + "a" in I_BEAM:
+            h, b, d, _ = I_BEAM[m_key + "a"]
+        if h is not None:
+            item["long_side"] = str(h)
+            item["short_side"] = str(b)
+            item["thickness"] = str(d)
+        else:
+            m = re.findall(r'(\d+(?:\.[0-9]+)?)', spec_clean)
+            if len(m) >= 3:
+                item["long_side"] = m[0]
+                item["short_side"] = m[1]
+                item["thickness"] = m[2]
+                
+    # 9. 矩管
+    elif mat == "矩管":
+        m = re.findall(r'(\d+(?:\.[0-9]+)?)', spec_clean)
+        if len(m) >= 3:
+            item["long_side"] = m[0]
+            item["short_side"] = m[1]
+            item["thickness"] = m[2]
+            
+    # 10. 轻轨 / 重轨
+    elif mat in ("轻轨", "重轨"):
+        item["long_side"] = None
+        item["short_side"] = None
+        item["thickness"] = None
+
+
 def get_standard_list(data: dict) -> list[dict]:
     """
     顶层集成提取管道：集成步骤三、步骤四和步骤五
@@ -419,6 +533,9 @@ def get_standard_list(data: dict) -> list[dict]:
     step4_classify_materials(standard_list)
     # 3. 调用步骤五：规格尺寸拆解
     step5_extract_dimensions(standard_list)
+    # 针对 true_material 进一步细化解析
+    for item in standard_list:
+        refine_dimensions_by_material(item)
     return standard_list
 
 
@@ -429,7 +546,7 @@ def save_result_to_excel(dedup_list: list[dict], output_excel_path: str):
     """
     import pandas as pd
     
-    # 建立字段映射（去掉 thickness，保留其余字段）
+    # 建立字段映射
     field_mapping = {
         "seq": "序号",
         "code": "物料编码",
@@ -441,11 +558,12 @@ def save_result_to_excel(dedup_list: list[dict], output_excel_path: str):
         "unit_mass": "单重",
         "total_mass": "总重",
         "remark": "备注",
-        "long_side": "长(mm)",
-        "short_side": "宽(mm)",
-        "diameter": "直径(mm)",
+        "long_side": "边长",
+        "short_side": "边宽",
+        "diameter": "直径",
+        "thickness": "厚度",
         "model": "型号",
-        "length": "长度(mm)"
+        "length": "长度"
     }
     
     # 构造要输出的列表数据

@@ -234,6 +234,22 @@ def calculate_area_or_length(mat: str, model: str, weight: float) -> tuple[float
             except Exception:
                 pass
 
+    # 10. 工字钢
+    elif "工字钢" in mat_str:
+        try:
+            length = cad_config.ibeam_calc_length(model_str, weight_val)
+            return None, round(length, 3)
+        except Exception:
+            pass
+
+    # 11. 轻轨 / 重轨 / 钢轨
+    elif any(x in mat_str for x in ("轻轨", "重轨", "钢轨")):
+        try:
+            length = cad_config.rail_calc_length(model_str, weight_val)
+            return None, round(length, 3)
+        except Exception:
+            pass
+
     return None, None
 
 

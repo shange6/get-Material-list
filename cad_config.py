@@ -552,3 +552,106 @@ def square_tube_length_by_weight(model: str, total_weight_kg: float) -> float:
 def square_tube_calc_per_m(A_mm: float, t_mm: float) -> float:
     """输入边长、壁厚，算出每米重量"""
     return 0.00785 * 4 * t_mm * (A_mm - t_mm)
+
+
+# 工字钢 GB/T 706-2016
+# 键: 型号, 值: (高度h mm, 腿宽b mm, 腰厚d mm, 每米理论重量 kg/m)
+I_BEAM = {
+    "10":   (100, 68, 4.5, 11.261),
+    "12":   (120, 74, 5.0, 13.987),
+    "14":   (140, 80, 5.5, 16.890),
+    "16":   (160, 88, 6.0, 20.513),
+    "18":   (180, 94, 6.5, 24.143),
+    "20a":  (200, 100, 7.0, 27.929),
+    "20b":  (200, 102, 9.0, 31.069),
+    "22a":  (220, 110, 7.5, 33.070),
+    "22b":  (220, 112, 9.5, 36.524),
+    "25a":  (250, 116, 8.0, 38.105),
+    "25b":  (250, 118, 10.0, 42.030),
+    "28a":  (280, 122, 8.5, 43.492),
+    "28b":  (280, 124, 10.5, 47.888),
+    "32a":  (320, 130, 9.5, 52.717),
+    "32b":  (320, 132, 11.5, 57.741),
+    "32c":  (320, 134, 13.5, 62.765),
+    "36a":  (360, 136, 10.0, 60.037),
+    "36b":  (360, 138, 12.0, 65.689),
+    "36c":  (360, 140, 14.0, 71.341),
+    "40a":  (400, 142, 10.5, 67.598),
+    "40b":  (400, 144, 12.5, 73.878),
+    "40c":  (400, 146, 14.5, 80.158)
+}
+
+# 钢轨理论重量 (kg/m)
+RAIL_STEEL = {
+    "P9": 8.94,
+    "P12": 12.2,
+    "P15": 15.2,
+    "P18": 18.06,
+    "P22": 22.3,
+    "P24": 24.46,
+    "P30": 30.1,
+    "P38": 38.733,
+    "P43": 44.653,
+    "P50": 51.514,
+    "P60": 60.64
+}
+
+
+def ibeam_calc_weight(model: str, length_m: float) -> float:
+    """工字钢：型号+长度 → 总重量 kg"""
+    m = str(model).strip().lower().replace('#', '')
+    if m not in I_BEAM:
+        if m + "a" in I_BEAM:
+            m = m + "a"
+        else:
+            raise KeyError(f"不存在工字钢规格：{model}")
+    _, _, _, per_m = I_BEAM[m]
+    return round(per_m * length_m, 3)
+
+
+def ibeam_calc_length(model: str, total_weight_kg: float) -> float:
+    """工字钢：型号+总重量 → 长度 m"""
+    m = str(model).strip().lower().replace('#', '')
+    if m not in I_BEAM:
+        if m + "a" in I_BEAM:
+            m = m + "a"
+        else:
+            raise KeyError(f"不存在工字钢规格：{model}")
+    _, _, _, per_m = I_BEAM[m]
+    if per_m <= 0:
+        raise ValueError("每米重量不能为0")
+    return round(total_weight_kg / per_m, 3)
+
+
+def rail_calc_weight(model: str, length_m: float) -> float:
+    """钢轨：型号+长度 → 总重量 kg"""
+    m = str(model).strip().upper()
+    if m not in RAIL_STEEL:
+        # 兼容 P24 或者是 24kg/m 这种写法
+        # 如果是 24kg/m，尝试提取数字 24 并匹配 P24
+        match = re.search(r'(\d+)', m)
+        if match:
+            key = f"P{match.group(1)}"
+            if key in RAIL_STEEL:
+                m = key
+        if m not in RAIL_STEEL:
+            raise KeyError(f"不存在钢轨规格：{model}")
+    per_m = RAIL_STEEL[m]
+    return round(per_m * length_m, 3)
+
+
+def rail_calc_length(model: str, total_weight_kg: float) -> float:
+    """钢轨：型号+总重量 → 长度 m"""
+    m = str(model).strip().upper()
+    if m not in RAIL_STEEL:
+        match = re.search(r'(\d+)', m)
+        if match:
+            key = f"P{match.group(1)}"
+            if key in RAIL_STEEL:
+                m = key
+        if m not in RAIL_STEEL:
+            raise KeyError(f"不存在钢轨规格：{model}")
+    per_m = RAIL_STEEL[m]
+    if per_m <= 0:
+        raise ValueError("每米重量不能为0")
+    return round(total_weight_kg / per_m, 3)
